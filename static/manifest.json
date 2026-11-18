@@ -1,0 +1,21 @@
+{
+  "name": "YoruNote 夜ノート",
+  "short_name": "YoruNote",
+  "start_url": "/feed",
+  "display": "standalone",
+  "background_color": "#111019",
+  "theme_color": "#ffb7c5",
+  "description": "A soft, quiet Japanese corner for your unspoken feelings.",
+  "icons": [
+    {
+      "src": "https://api.dicebear.com/9.x/shapes/png?seed=yorunote&backgroundColor=ffb7c5",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "https://api.dicebear.com/9.x/shapes/png?seed=yorunote&backgroundColor=ffb7c5",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

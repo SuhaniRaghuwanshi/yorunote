@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="{{ user.theme }}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YoruNote — Feelings Wall</title>
+  <link rel="stylesheet" href="/static/css/theme.css" />
+  <link rel="manifest" href="/static/manifest.json" />
+  <meta name="theme-color" content="#111019" />
+</head>
+<body>
+  <header class="top-bar">
+    <a href="/feed" class="brand">🌙 YoruNote <span class="jp">心・気分</span></a>
+    <a href="/profile" style="text-decoration:none; color:var(--lavender); font-weight:700;">@{{ user.user_handle }}</a>
+  </header>
+
+  <main class="container">
+    <div style="display:flex; gap:10px; margin-bottom:16px;">
+      <button id="btn-wall" class="btn" style="flex:1;" onclick="showSection('wall')">🌸 Feelings Wall</button>
+      <button id="btn-explore" class="btn btn-ghost" style="flex:1;" onclick="showSection('explore')">🔥 Search & Viral</button>
+    </div>
+
+    <!-- SECTION 1: MAIN FEELINGS WALL -->
+    <section id="section-wall">
+      <div class="card">
+        <textarea id="feeling-input" rows="3" placeholder="What's on your heart tonight? Use #hashtags... (Text only)"></textarea>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px;">
+          <span style="font-size:0.8rem; color:var(--text-muted);">Only your @ID & words will show</span>
+          <button class="btn" onclick="postFeeling()">Share Feeling ✨</button>
+        </div>
+      </div>
+      <div id="wall-posts"></div>
+    </section>
+
+    <!-- SECTION 2: SEARCH & TRENDING -->
+    <section id="section-explore" style="display:none;">
+      <div class="card">
+        <input type="text" id="search-box" placeholder="Search @user_id or #hashtag..." oninput="handleSearch()" />
+        <div id="user-results" style="margin-top:10px;"></div>
+      </div>
+
+      <div class="card">
+        <h4 style="margin:0 0 10px; color:var(--sakura);">✨ Trending Hashtags</h4>
+        <div id="trending-tags" style="display:flex; flex-wrap:wrap; gap:8px;"></div>
+      </div>
+
+      <h4 style="margin:16px 4px 10px; color:var(--lavender);">🔥 Viral Feelings</h4>
+      <div id="viral-posts"></div>
+    </section>
+  </main>
+
+  <nav class="bottom-nav">
+    <a href="#" class="nav-item active" id="nav-home" onclick="showSection('wall'); return false;">🏠<span>Home</span></a>
+    <a href="#" class="nav-item" id="nav-search" onclick="showSection('explore'); return false;">🔍<span>Trending</span></a>
+    <a href="/profile" class="nav-item">👤<span>Profile</span></a>
+  </nav>
+
+  <div id="feed-meta" data-user-id="{{ user.id }}" style="display:none;"></div>
+
+  <script src="/static/js/app.js"></script>
+  <script>
+    const CURRENT_USER_ID = Number(document.getElementById("feed-meta").dataset.userId);
+
+    async function loadWall() {
+      const res = await fetch("/api/posts");
+      const posts = await res.json();
+      renderPostList(posts, "wall-posts", CURRENT_USER_ID);
+    }
+
+    async function postFeeling() {
+      const box = document.getElementById("feeling-input");
+      const content = box.value.trim();
+      if (!content) return;
+
+      const res = await fetch("/api/posts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content })
+      });
+      if (res.ok) {
+        box.value = "";
+        loadWall();
+      }
+    }
+
+    async function loadExplore() {
+      const [viralRes, tagRes] = await Promise.all([
+        fetch("/api/posts?trending=true"),
+        fetch("/api/trending/hashtags")
+      ]);
+      const viralPosts = await viralRes.json();
+      const tags = await tagRes.json();
+
+      renderPostList(viralPosts, "viral-posts", CURRENT_USER_ID);
+      document.getElementById("trending-tags").innerHTML = tags.length
+        ? tags.map(t => `<span class="action-chip" style="color:var(--sakura);" onclick="quickSearch('${t.tag}')">${t.tag} (${t.count})</span>`).join("")
+        : `<span style="color:var(--text-muted); font-size:0.85rem;">No hashtags yet</span>`;
+    }
+
+    function quickSearch(q) {
+      document.getElementById("search-box").value = q;
+      handleSearch();
+    }
+
+    async function handleSearch() {
+      const q = document.getElementById("search-box").value.trim();
+      if (!q) {
+        document.getElementById("user-results").innerHTML = "";
+        return loadExplore();
+      }
+      const [userRes, postRes] = await Promise.all([
+        fetch(`/api/search/users?q=${encodeURIComponent(q)}`),
+        fetch(`/api/posts?search=${encodeURIComponent(q)}`)
+      ]);
+      const users = await userRes.json();
+      const posts = await postRes.json();
+
+      document.getElementById("user-results").innerHTML = users.map(u => `
+        <a href="/u/${u.user_handle}" style="display:flex; align-items:center; gap:10px; padding:8px; text-decoration:none; color:var(--text-main); border-bottom:1px solid var(--border);">
+          <img src="${u.avatar_url}" onerror="this.src='https://api.dicebear.com/9.x/thumbs/svg?seed=${u.user_handle}'" style="width:36px; height:36px; border-radius:50%; object-fit:cover;" />
+          <div>
+            <div style="font-weight:700;">${u.username}</div>
+            <div style="font-size:0.82rem; color:var(--lavender);">@${u.user_handle}</div>
+          </div>
+        </a>
+      `).join("");
+
+      renderPostList(posts, "viral-posts", CURRENT_USER_ID);
+    }
+
+    function showSection(sec) {
+      const isWall = sec === "wall";
+      document.getElementById("section-wall").style.display = isWall ? "block" : "none";
+      document.getElementById("section-explore").style.display = isWall ? "none" : "block";
+      document.getElementById("btn-wall").className = isWall ? "btn" : "btn btn-ghost";
+      document.getElementById("btn-explore").className = isWall ? "btn btn-ghost" : "btn";
+      document.getElementById("nav-home").classList.toggle("active", isWall);
+      document.getElementById("nav-search").classList.toggle("active", !isWall);
+      if (!isWall) loadExplore();
+    }
+
+    for (let i = 0; i < 6; i++) {
+      const petal = document.createElement("div");
+      petal.className = "sakura-petal";
+      petal.style.left = `${Math.random() * 100}vw`;
+      petal.style.animationDuration = `${9 + Math.random() * 7}s`;
+      petal.style.animationDelay = `${Math.random() * 5}s`;
+      document.body.appendChild(petal);
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("tab") === "explore") {
+      showSection("explore");
+      if (params.get("q")) quickSearch(params.get("q"));
+    } else {
+      loadWall();
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YoruNote 夜ノート — Login / Signup</title>
+  <link rel="stylesheet" href="/static/css/theme.css" />
+</head>
+<body style="display:flex; align-items:center; justify-content:center; min-height:100vh; padding:16px;">
+  <div class="card" style="width:100%; max-width:400px; text-align:center;">
+    <div style="font-size:2rem; margin-bottom:4px;">🌙</div>
+    <h2 style="margin:0; color:var(--sakura);">YoruNote <span style="font-size:0.95rem; color:var(--lavender);">夜ノート</span></h2>
+    <p style="color:var(--text-muted); font-size:0.9rem; margin-bottom:20px;">A soft, quiet corner for your unspoken feelings.</p>
+
+    <div style="display:flex; gap:8px; margin-bottom:18px;">
+      <button id="tab-login" class="btn" style="flex:1;" onclick="switchAuth('login')">Login</button>
+      <button id="tab-signup" class="btn btn-ghost" style="flex:1;" onclick="switchAuth('signup')">Sign Up</button>
+    </div>
+
+    <form id="auth-form" style="display:flex; flex-direction:column; gap:12px;">
+      <input type="text" id="user_handle" placeholder="User ID (e.g. sakura_soul)" required />
+      <input type="text" id="username" placeholder="Display Name (e.g. Hana)" style="display:none;" />
+      <input type="password" id="password" placeholder="Password (min 6 chars)" required />
+      <div id="auth-error" style="color:var(--danger); font-size:0.85rem; display:none;"></div>
+      <button type="submit" class="btn" style="margin-top:6px;">Enter Space ✨</button>
+    </form>
+  </div>
+
+  <script>
+    let mode = "login";
+    function switchAuth(newMode) {
+      mode = newMode;
+      document.getElementById("username").style.display = mode === "signup" ? "block" : "none";
+      document.getElementById("tab-login").className = mode === "login" ? "btn" : "btn btn-ghost";
+      document.getElementById("tab-signup").className = mode === "signup" ? "btn" : "btn btn-ghost";
+      document.getElementById("auth-error").style.display = "none";
+    }
+
+    document.getElementById("auth-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const user_handle = document.getElementById("user_handle").value;
+      const username = document.getElementById("username").value;
+      const password = document.getElementById("password").value;
+      const errBox = document.getElementById("auth-error");
+
+      const endpoint = mode === "login" ? "/api/login" : "/api/signup";
+      const body = mode === "login" ? { user_handle, password } : { user_handle, username, password };
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+
+      if (res.ok) {
+        window.location.href = "/feed";
+      } else {
+        const data = await res.json();
+        errBox.textContent = data.detail || "Something went wrong";
+        errBox.style.display = "block";
+      }
+    });
+  </script>
+</body>
+</html>
