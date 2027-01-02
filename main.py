@@ -2,8 +2,11 @@ import asyncio
 import json
 import os
 import re
+import urllib.error
+import urllib.request
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Dict, List, Optional, Set
 
 from fastapi import (
@@ -31,7 +34,7 @@ from auth import (
     hash_password,
     verify_password,
 )
-from database import get_db, init_db
+from database import IS_VERCEL, get_db, init_db, using_postgres
 
 # Validation constants
 HANDLE_PATTERN = re.compile(r"^[a-z0-9_.]{3,24}$")
@@ -61,13 +64,53 @@ PUBLIC_ROOMS = {
     },
 }
 
-os.makedirs("static/avatars", exist_ok=True)
-os.makedirs("static/images", exist_ok=True)
+if not IS_VERCEL:
+    os.makedirs("static/avatars", exist_ok=True)
+    os.makedirs("static/images", exist_ok=True)
+
+
+def serialize_row(row) -> dict:
+    d = dict(row)
+    for k, v in d.items():
+        if isinstance(v, datetime):
+            d[k] = v.isoformat()
+    return d
+
+
+def upload_to_vercel_blob(filename: str, data: bytes, content_type: str) -> str:
+    token = os.environ.get("BLOB_READ_WRITE_TOKEN", "").strip()
+    if not token:
+        raise HTTPException(
+            status_code=503,
+            detail="Avatar uploads require Vercel Blob (connect a Blob store in Vercel Storage).",
+        )
+    url = f"https://blob.vercel-storage.com/avatars/{filename}"
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method="PUT",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": content_type,
+            "x-api-version": "7",
+            "x-content-type": content_type,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+            return payload["url"]
+    except (urllib.error.URLError, KeyError, ValueError):
+        raise HTTPException(status_code=502, detail="Could not upload avatar to storage.")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()
+    try:
+        init_db()
+    except Exception:
+        # Don't block cold start crash reporting; errors surface on first request
+        pass
     yield
 
 
@@ -249,7 +292,7 @@ def create_notification(db, target_user_id: int, actor_id: int, notif_type: str,
         existing = db.execute(
             """
             SELECT 1 FROM notifications
-            WHERE user_id = ? AND actor_id = ? AND type = ? AND IFNULL(post_id, 0) = IFNULL(?, 0)
+            WHERE user_id = ? AND actor_id = ? AND type = ? AND COALESCE(post_id, 0) = COALESCE(?, 0)
             """,
             (target_user_id, actor_id, notif_type, post_id),
         ).fetchone()
@@ -351,7 +394,7 @@ def enrich_posts_sql(extra_where: str = "", order_by: str = "p.id DESC", limit: 
 
 
 def format_post_row(row) -> dict:
-    d = dict(row)
+    d = serialize_row(row)
     d["liked_by_me"] = bool(d.get("liked_by_me"))
     d["reposted_by_me"] = bool(d.get("reposted_by_me"))
     d["bookmarked_by_me"] = bool(d.get("bookmarked_by_me"))
@@ -558,12 +601,11 @@ def signup(data: SignupData, response: Response):
         raise HTTPException(status_code=400, detail="This User ID is already taken.")
 
     hashed = hash_password(data.password)
-    cur = db.execute(
+    user_id = db.insert_returning_id(
         "INSERT INTO users (user_handle, username, password_hash) VALUES (?, ?, ?)",
         (clean_handle, clean_name, hashed),
     )
     db.commit()
-    user_id = cur.lastrowid
     db.close()
 
     set_auth_cookie(response, user_id)
@@ -611,11 +653,10 @@ def create_post(data: PostData, user_id: int = Depends(get_current_user_id)):
         mood = ""
 
     db = get_db()
-    cur = db.execute(
+    post_id = db.insert_returning_id(
         "INSERT INTO posts (user_id, content, mood) VALUES (?, ?, ?)",
         (user_id, text, mood),
     )
-    post_id = cur.lastrowid
     notify_mentions(db, text, user_id, post_id)
     db.commit()
 
@@ -831,7 +872,7 @@ def get_comments(post_id: int, user_id: int = Depends(get_current_user_id)):
 
     result = []
     for c in comments:
-        cd = dict(c)
+        cd = serialize_row(c)
         cd["avatar_url"] = cd.get("avatar_url") or "/static/avatars/default.png"
         cd["can_delete"] = (cd["user_id"] == user_id) or (post["user_id"] == user_id)
         result.append(cd)
@@ -953,7 +994,7 @@ def suggested_users(user_id: int = Depends(get_current_user_id)):
         (user_id, user_id, user_id, user_id, user_id),
     ).fetchall()
     db.close()
-    return [dict(r) for r in rows]
+    return [serialize_row(r) for r in rows]
 
 
 @app.get("/api/search/users")
@@ -1032,7 +1073,7 @@ def get_notifications(user_id: int = Depends(get_current_user_id)):
         (user_id, user_id, user_id),
     ).fetchall()
     db.close()
-    return [dict(r) for r in rows]
+    return [serialize_row(r) for r in rows]
 
 
 @app.post("/api/notifications/read-all")
@@ -1069,13 +1110,13 @@ def list_chat_rooms(user_id: int = Depends(get_current_user_id)):
         """
         SELECT room_key, MAX(id) AS last_id
         FROM chat_messages
-        WHERE room_key LIKE 'dm:%'
+        WHERE room_key LIKE ?
           AND (sender_id = ? OR recipient_id = ?)
         GROUP BY room_key
         ORDER BY last_id DESC
         LIMIT 30
         """,
-        (user_id, user_id),
+        ("dm:%", user_id, user_id),
     ).fetchall()
 
     dms = []
@@ -1100,7 +1141,7 @@ def list_chat_rooms(user_id: int = Depends(get_current_user_id)):
                     "room_key": dr["room_key"],
                     "user": dict(other),
                     "last_message": last_msg["content"],
-                    "last_at": last_msg["created_at"],
+                    "last_at": serialize_row(last_msg)["created_at"],
                     "online": other["user_handle"] in chat_manager.online_users(dr["room_key"]),
                 }
             )
@@ -1158,7 +1199,7 @@ def get_chat_messages(
         ).fetchall()
     db.close()
     return {
-        "messages": [dict(r) for r in rows],
+        "messages": [serialize_row(r) for r in rows],
         "online_handles": chat_manager.online_users(room_key),
     }
 
@@ -1177,11 +1218,10 @@ async def send_chat_message_http(
 
     db = get_db()
     room_info = parse_and_authorize_room(db, room_key, user_id)
-    cur = db.execute(
+    msg_id = db.insert_returning_id(
         "INSERT INTO chat_messages (room_key, sender_id, recipient_id, content) VALUES (?, ?, ?, ?)",
         (room_key, user_id, room_info["recipient_id"], text),
     )
-    msg_id = cur.lastrowid
     if room_info["type"] == "dm" and room_info["recipient_id"]:
         create_notification(db, room_info["recipient_id"], user_id, "dm", None, text[:80])
     row = db.execute(
@@ -1197,9 +1237,10 @@ async def send_chat_message_http(
     db.commit()
     db.close()
 
-    payload = {"type": "message", "message": dict(row)}
+    msg_dict = serialize_row(row)
+    payload = {"type": "message", "message": msg_dict}
     await chat_manager.broadcast(room_key, payload)
-    return dict(row)
+    return msg_dict
 
 
 @app.delete("/api/chat/messages/{msg_id}")
@@ -1279,11 +1320,10 @@ async def websocket_chat(websocket: WebSocket, room_key: str):
                     db.close()
                     await websocket.send_json({"type": "error", "detail": "Messaging unavailable."})
                     continue
-                cur = db.execute(
+                msg_id = db.insert_returning_id(
                     "INSERT INTO chat_messages (room_key, sender_id, recipient_id, content) VALUES (?, ?, ?, ?)",
                     (room_key, user_id, room_info["recipient_id"], text),
                 )
-                msg_id = cur.lastrowid
                 if room_info["type"] == "dm" and room_info["recipient_id"]:
                     create_notification(db, room_info["recipient_id"], user_id, "dm", None, text[:80])
                 row = db.execute(
@@ -1298,7 +1338,7 @@ async def websocket_chat(websocket: WebSocket, room_key: str):
                 ).fetchone()
                 db.commit()
                 db.close()
-                await chat_manager.broadcast(room_key, {"type": "message", "message": dict(row)})
+                await chat_manager.broadcast(room_key, {"type": "message", "message": serialize_row(row)})
             elif kind == "ping":
                 await websocket.send_json({"type": "pong"})
     except WebSocketDisconnect:
@@ -1354,19 +1394,34 @@ async def update_profile(
             raise HTTPException(status_code=400, detail="Uploaded file does not appear to be a valid image.")
 
         filename = f"{uuid.uuid4().hex}{ext}"
-        filepath = os.path.join("static", "avatars", filename)
-        with open(filepath, "wb") as f:
-            f.write(data)
-        avatar_url = f"/static/avatars/{filename}"
+        mime_map = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".gif": "image/gif",
+        }
+        if IS_VERCEL or os.environ.get("BLOB_READ_WRITE_TOKEN"):
+            try:
+                avatar_url = upload_to_vercel_blob(filename, data, mime_map[ext])
+            except HTTPException:
+                db.close()
+                raise
+        else:
+            os.makedirs(os.path.join("static", "avatars"), exist_ok=True)
+            filepath = os.path.join("static", "avatars", filename)
+            with open(filepath, "wb") as f:
+                f.write(data)
+            avatar_url = f"/static/avatars/{filename}"
 
-        # Clean up previous custom avatar file
-        if old_avatar and old_avatar.startswith("/static/avatars/") and not old_avatar.endswith("default.png"):
-            old_path = os.path.join("static", "avatars", os.path.basename(old_avatar))
-            if os.path.isfile(old_path):
-                try:
-                    os.remove(old_path)
-                except OSError:
-                    pass
+            # Clean up previous local custom avatar file
+            if old_avatar and old_avatar.startswith("/static/avatars/") and not old_avatar.endswith("default.png"):
+                old_path = os.path.join("static", "avatars", os.path.basename(old_avatar))
+                if os.path.isfile(old_path):
+                    try:
+                        os.remove(old_path)
+                    except OSError:
+                        pass
 
         db.execute(
             "UPDATE users SET username = ?, user_handle = ?, bio = ?, avatar_url = ? WHERE id = ?",
@@ -1454,9 +1509,14 @@ def get_blocked_list(user_id: int = Depends(get_current_user_id)):
         (user_id,),
     ).fetchall()
     db.close()
-    return [dict(r) for r in rows]
+    return [serialize_row(r) for r in rows]
 
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "online_chat_users": chat_manager.total_online_count()}
+    return {
+        "status": "ok",
+        "platform": "vercel" if IS_VERCEL else "local",
+        "database": "postgres" if using_postgres() else "sqlite",
+        "online_chat_users": chat_manager.total_online_count(),
+    }

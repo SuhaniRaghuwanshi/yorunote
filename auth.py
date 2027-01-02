@@ -19,7 +19,11 @@ else:
 
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_DAYS = 7
-IS_PROD = os.environ.get("ENVIRONMENT", "").lower() == "production" or bool(os.environ.get("RENDER"))
+IS_PROD = (
+    os.environ.get("ENVIRONMENT", "").lower() == "production"
+    or os.environ.get("VERCEL_ENV", "").lower() == "production"
+    or bool(os.environ.get("VERCEL"))
+)
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "true" if IS_PROD else "false").lower() == "true"
 
 

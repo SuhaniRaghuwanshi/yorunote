@@ -64,6 +64,8 @@
   let socket = null;
   let lastMsgId = 0;
   let pollTimer = null;
+  let reconnectTimer = null;
+  let reconnectDelay = 1200;
   let typingTimeout = null;
   let typingPeers = new Map();
   let roomMetaMap = {};
@@ -229,17 +231,26 @@
     }
   }
 
+  function stopReconnectTimer() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  async function syncMissedMessages() {
+    try {
+      const res = await fetch(`/api/chat/${encodeURIComponent(activeRoom)}/messages?after_id=${lastMsgId}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      (data.messages || []).forEach(appendMessage);
+      updatePresence(data.online_handles || []);
+    } catch (_) {}
+  }
+
   function startFallbackPolling() {
     stopFallbackPolling();
-    pollTimer = setInterval(async () => {
-      try {
-        const res = await fetch(`/api/chat/${encodeURIComponent(activeRoom)}/messages?after_id=${lastMsgId}`);
-        if (!res.ok) return;
-        const data = await res.json();
-        (data.messages || []).forEach(appendMessage);
-        updatePresence(data.online_handles || []);
-      } catch (_) {}
-    }, 3000);
+    pollTimer = setInterval(syncMissedMessages, 3000);
   }
 
   function stopFallbackPolling() {
@@ -249,7 +260,19 @@
     }
   }
 
+  function scheduleReconnect(roomKey) {
+    stopReconnectTimer();
+    const wait = reconnectDelay;
+    reconnectDelay = Math.min(reconnectDelay * 1.8, 15000);
+    reconnectTimer = setTimeout(() => {
+      if (activeRoom === roomKey) {
+        connectWebSocket(roomKey);
+      }
+    }, wait);
+  }
+
   function connectWebSocket(roomKey) {
+    stopReconnectTimer();
     if (socket) {
       socket.onclose = null;
       socket.close();
@@ -264,8 +287,12 @@
       setWsBadge("Connecting", false);
 
       socket.onopen = () => {
+        reconnectDelay = 1200;
         setWsBadge("Live", true);
+        // Keep lightweight sync for multi-instance Vercel Fluid Compute deployments
         stopFallbackPolling();
+        pollTimer = setInterval(syncMissedMessages, 4500);
+        syncMissedMessages();
       };
 
       socket.onmessage = (evt) => {
@@ -297,10 +324,12 @@
       socket.onclose = () => {
         setWsBadge("Reconnecting", false);
         startFallbackPolling();
+        scheduleReconnect(roomKey);
       };
     } catch (_) {
       setWsBadge("Syncing", false);
       startFallbackPolling();
+      scheduleReconnect(roomKey);
     }
   }
 
@@ -362,6 +391,7 @@
   }
 
   window.addEventListener("beforeunload", () => {
+    stopReconnectTimer();
     if (socket) socket.close();
     stopFallbackPolling();
   });
