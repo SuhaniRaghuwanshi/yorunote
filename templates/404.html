@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="{{ user.theme if user else 'dark' }}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Not Found — YoruNote</title>
+  <link rel="icon" type="image/png" href="/static/images/favicon.png" />
+  <link rel="stylesheet" href="/static/css/theme.css" />
+</head>
+<body style="display:flex; align-items:center; justify-content:center; min-height:100vh; padding:20px;">
+  <div class="card" style="max-width:400px; width:100%; text-align:center; padding:32px 24px;">
+    <img class="logo-img logo-dark" src="/static/images/yorunote-wordmark-dark.png" alt="YoruNote" style="height:64px; margin:0 auto 12px;" />
+    <img class="logo-img logo-light" src="/static/images/yorunote-wordmark.png" alt="YoruNote" style="height:64px; margin:0 auto 12px;" />
+    <div style="font-size:2.4rem; font-weight:800; color:var(--pink); font-family:'Quicksand',sans-serif;">404</div>
+    <p style="color:var(--text-muted); font-size:0.94rem; margin:8px 0 22px;">{{ message or "We couldn't find that corner." }}</p>
+    <a href="/feed" class="btn">Back to Home</a>
+  </div>
+</body>
+</html>

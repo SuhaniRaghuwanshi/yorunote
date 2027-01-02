@@ -1,0 +1,381 @@
+{% extends "base.html" %}
+{% block title %}Live Chat — YoruNote{% endblock %}
+
+{% block content %}
+<header class="page-header">
+  <div>
+    <h1 class="page-title">Live Chat</h1>
+    <div class="page-subtitle">Real-time cozy rooms & private DMs</div>
+  </div>
+  <span class="live-pill"><span class="live-dot"></span> <span id="ws-status">Connecting</span></span>
+</header>
+
+<div class="chat-shell" id="chat-shell">
+  <!-- Room & DM List -->
+  <div class="chat-rooms">
+    <div class="chat-section-label">Cozy Rooms</div>
+    <div id="public-rooms-list"></div>
+
+    <div class="chat-section-label" style="margin-top:10px;">Direct Messages</div>
+    <div id="dm-list">
+      <div style="font-size:0.78rem; color:var(--text-muted); padding:6px 10px;">Open any user's profile to start a DM.</div>
+    </div>
+  </div>
+
+  <!-- Active Conversation Pane -->
+  <div class="chat-pane">
+    <div class="chat-pane-head">
+      <div style="display:flex; align-items:center; gap:9px; min-width:0;">
+        <button class="icon-btn chat-back-btn" onclick="leaveRoomMobile()" aria-label="Back to rooms">
+          <svg class="ico" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+        </button>
+        <div style="min-width:0;">
+          <div style="font-weight:700; font-size:0.96rem;" id="active-room-title">Night Lounge</div>
+          <div style="font-size:0.75rem; color:var(--text-muted);" id="active-room-sub">Loading room...</div>
+        </div>
+      </div>
+      <div id="active-online-pill" class="live-pill" style="display:none;">
+        <span class="live-dot"></span>
+        <span id="active-online-count">0</span> online
+      </div>
+    </div>
+
+    <div class="chat-messages" id="chat-messages">
+      <div style="text-align:center; color:var(--text-muted); font-size:0.86rem; margin:auto;">Select a room to start chatting softly...</div>
+    </div>
+
+    <div class="typing-bar" id="typing-bar"></div>
+
+    <form class="chat-composer" onsubmit="sendChatMessage(event)">
+      <input type="text" id="chat-input" maxlength="600" placeholder="Write a kind message..." autocomplete="off" oninput="emitTyping()" />
+      <button type="submit" class="btn btn-sm" id="chat-send-btn" style="padding:10px 16px;">
+        <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+      </button>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const CURRENT_USER_ID = Number(document.getElementById("page-user-meta").dataset.userId);
+  const INITIAL_ROOMS = {{ rooms | tojson }};
+  let activeRoom = "night-lounge";
+  let socket = null;
+  let lastMsgId = 0;
+  let pollTimer = null;
+  let typingTimeout = null;
+  let typingPeers = new Map();
+  let roomMetaMap = {};
+
+  function setWsBadge(text, isLive) {
+    const el = document.getElementById("ws-status");
+    if (el) el.textContent = text;
+    if (el && el.previousElementSibling) {
+      el.previousElementSibling.style.background = isLive ? "var(--mint)" : "var(--pink)";
+    }
+  }
+
+  async function loadRoomsAndDms() {
+    try {
+      const res = await apiFetch("/api/chat/rooms");
+      if (!res.ok) return;
+      const data = await res.json();
+
+      roomMetaMap = {};
+      data.rooms.forEach((r) => { roomMetaMap[r.key] = { title: `# ${r.name}`, sub: r.desc }; });
+      data.dms.forEach((d) => {
+        roomMetaMap[d.room_key] = {
+          title: d.user.username || d.user.user_handle,
+          sub: `@${d.user.user_handle}`,
+        };
+      });
+
+      document.getElementById("public-rooms-list").innerHTML = data.rooms
+        .map(
+          (r) => `
+        <button class="room-btn ${activeRoom === r.key ? "active" : ""}" onclick="openRoom('${r.key}')">
+          <div style="width:32px;height:32px;border-radius:10px;background:var(--sky-soft);color:var(--sky);display:flex;align-items:center;justify-content:center;font-weight:800;flex-shrink:0;">#</div>
+          <div class="room-meta">
+            <div class="room-name">${escapeHtml(r.name)}</div>
+            <div class="room-desc">${r.online_count} online</div>
+          </div>
+        </button>`
+        )
+        .join("");
+
+      const dmList = document.getElementById("dm-list");
+      dmList.innerHTML = data.dms.length
+        ? data.dms
+            .map(
+              (d) => `
+          <button class="room-btn ${activeRoom === d.room_key ? "active" : ""}" onclick="openRoom('${d.room_key}')">
+            <img class="avatar avatar-sm" src="${safeAvatarUrl(d.user.avatar_url)}" alt="@${escapeHtml(d.user.user_handle)}" onerror="this.src='/static/avatars/default.png'" />
+            <div class="room-meta">
+              <div class="room-name">${escapeHtml(d.user.username || d.user.user_handle)}</div>
+              <div class="room-desc">${escapeHtml(d.last_message)}</div>
+            </div>
+          </button>`
+            )
+            .join("")
+        : `<div style="font-size:0.78rem; color:var(--text-muted); padding:6px 10px;">No DMs yet — tap "Message" on any profile.</div>`;
+    } catch (_) {}
+  }
+
+  function renderMessage(m) {
+    const mine = Number(m.sender_id) === CURRENT_USER_ID;
+    const avatar = safeAvatarUrl(m.avatar_url);
+    return `
+      <div class="msg-row ${mine ? "mine" : ""}" id="chat-msg-${m.id}">
+        ${!mine ? `<a href="/u/${encodeURIComponent(m.user_handle)}"><img class="avatar avatar-sm" src="${avatar}" alt="@${escapeHtml(m.user_handle)}" onerror="this.src='/static/avatars/default.png'" /></a>` : ""}
+        <div style="min-width:0;">
+          <div class="msg-meta">
+            ${!mine ? `<a href="/u/${encodeURIComponent(m.user_handle)}" style="font-weight:700; text-decoration:none;">@${escapeHtml(m.user_handle)}</a>` : ""}
+            <span>${escapeHtml(formatRelativeTime(m.created_at))}</span>
+            ${mine ? `<button class="msg-del" title="Delete message" onclick="deleteChatMsg(${m.id})">${YORU_ICONS.trash}</button>` : ""}
+          </div>
+          <div class="msg-bubble">${escapeHtml(m.content)}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  function appendMessage(m) {
+    const box = document.getElementById("chat-messages");
+    if (!box) return;
+    if (document.getElementById(`chat-msg-${m.id}`)) return;
+    if (box.dataset.empty === "true") {
+      box.innerHTML = "";
+      box.dataset.empty = "false";
+    }
+    box.insertAdjacentHTML("beforeend", renderMessage(m));
+    box.scrollTop = box.scrollHeight;
+    if (Number(m.id) > lastMsgId) lastMsgId = Number(m.id);
+  }
+
+  async function openRoom(roomKey, pushHistory = true) {
+    activeRoom = roomKey;
+    lastMsgId = 0;
+    typingPeers.clear();
+    updateTypingBar();
+
+    document.getElementById("chat-shell").classList.add("in-room");
+    if (pushHistory) {
+      const url = new URL(window.location.href);
+      url.searchParams.set("room", roomKey);
+      window.history.replaceState({}, "", url.toString());
+    }
+
+    const meta = roomMetaMap[roomKey] || {
+      title: roomKey.startsWith("dm:") ? "Direct Message" : `# ${roomKey}`,
+      sub: roomKey.startsWith("dm:") ? "Private encrypted session" : "Cozy room",
+    };
+    document.getElementById("active-room-title").textContent = meta.title;
+    document.getElementById("active-room-sub").textContent = meta.sub;
+
+    document.querySelectorAll(".room-btn").forEach((b) => {
+      b.classList.toggle("active", (b.getAttribute("onclick") || "").includes(`'${roomKey}'`));
+    });
+
+    const box = document.getElementById("chat-messages");
+    box.innerHTML = `<div style="text-align:center; color:var(--text-muted); font-size:0.84rem; margin:auto;">Loading messages...</div>`;
+
+    try {
+      const res = await apiFetch(`/api/chat/${encodeURIComponent(roomKey)}/messages`);
+      if (!res.ok) {
+        const err = await res.json();
+        box.innerHTML = `<div style="text-align:center; color:var(--danger); font-size:0.88rem; margin:auto;">${escapeHtml(err.detail || "Unable to open this chat.")}</div>`;
+        return;
+      }
+      const data = await res.json();
+      if (!data.messages.length) {
+        box.dataset.empty = "true";
+        box.innerHTML = `<div style="text-align:center; color:var(--text-muted); font-size:0.86rem; margin:auto;">Say hello softly — no messages here yet.</div>`;
+      } else {
+        box.dataset.empty = "false";
+        box.innerHTML = data.messages.map(renderMessage).join("");
+        lastMsgId = Math.max(...data.messages.map((m) => Number(m.id)));
+        box.scrollTop = box.scrollHeight;
+      }
+      updatePresence(data.online_handles || []);
+      connectWebSocket(roomKey);
+    } catch (_) {
+      showToast("Could not load messages.", "error");
+    }
+  }
+
+  function leaveRoomMobile() {
+    document.getElementById("chat-shell").classList.remove("in-room");
+  }
+
+  function updatePresence(handles) {
+    const pill = document.getElementById("active-online-pill");
+    const countEl = document.getElementById("active-online-count");
+    if (pill && countEl) {
+      pill.style.display = "inline-flex";
+      countEl.textContent = String(handles.length);
+    }
+  }
+
+  function updateTypingBar() {
+    const bar = document.getElementById("typing-bar");
+    const names = Array.from(typingPeers.values());
+    if (!names.length) {
+      bar.textContent = "";
+    } else if (names.length === 1) {
+      bar.textContent = `@${names[0]} is typing...`;
+    } else {
+      bar.textContent = `${names.length} people are typing...`;
+    }
+  }
+
+  function startFallbackPolling() {
+    stopFallbackPolling();
+    pollTimer = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/chat/${encodeURIComponent(activeRoom)}/messages?after_id=${lastMsgId}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        (data.messages || []).forEach(appendMessage);
+        updatePresence(data.online_handles || []);
+      } catch (_) {}
+    }, 3000);
+  }
+
+  function stopFallbackPolling() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function connectWebSocket(roomKey) {
+    if (socket) {
+      socket.onclose = null;
+      socket.close();
+      socket = null;
+    }
+    stopFallbackPolling();
+
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${proto}//${window.location.host}/ws/chat/${encodeURIComponent(roomKey)}`;
+    try {
+      socket = new WebSocket(wsUrl);
+      setWsBadge("Connecting", false);
+
+      socket.onopen = () => {
+        setWsBadge("Live", true);
+        stopFallbackPolling();
+      };
+
+      socket.onmessage = (evt) => {
+        let data;
+        try { data = JSON.parse(evt.data); } catch (_) { return; }
+        if (data.type === "message" && data.message) {
+          appendMessage(data.message);
+          loadRoomsAndDms();
+        } else if (data.type === "presence") {
+          updatePresence(data.handles || []);
+        } else if (data.type === "delete") {
+          const el = document.getElementById(`chat-msg-${data.id}`);
+          if (el) el.remove();
+        } else if (data.type === "typing") {
+          if (data.is_typing) {
+            typingPeers.set(data.user_id, data.handle);
+          } else {
+            typingPeers.delete(data.user_id);
+          }
+          updateTypingBar();
+        }
+      };
+
+      socket.onerror = () => {
+        setWsBadge("Syncing", false);
+        startFallbackPolling();
+      };
+
+      socket.onclose = () => {
+        setWsBadge("Reconnecting", false);
+        startFallbackPolling();
+      };
+    } catch (_) {
+      setWsBadge("Syncing", false);
+      startFallbackPolling();
+    }
+  }
+
+  function emitTyping() {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ type: "typing", is_typing: true }));
+    clearTimeout(typingTimeout);
+    typingTimeout = setTimeout(() => {
+      if (socket && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: "typing", is_typing: false }));
+      }
+    }, 1500);
+  }
+
+  async function sendChatMessage(e) {
+    e.preventDefault();
+    const input = document.getElementById("chat-input");
+    const content = input.value.trim();
+    if (!content) return;
+
+    input.value = "";
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: "typing", is_typing: false }));
+      socket.send(JSON.stringify({ type: "message", content }));
+    } else {
+      // HTTP fallback guarantees delivery even without WebSocket
+      try {
+        const res = await apiFetch(`/api/chat/${encodeURIComponent(activeRoom)}/messages`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content }),
+        });
+        if (res.ok) {
+          const msg = await res.json();
+          appendMessage(msg);
+          loadRoomsAndDms();
+        } else {
+          const err = await res.json();
+          showToast(err.detail || "Could not send message.", "error");
+        }
+      } catch (_) {
+        showToast("Network error while sending.", "error");
+      }
+    }
+  }
+
+  async function deleteChatMsg(msgId) {
+    const ok = await askConfirm("Delete message?", "This message will be removed for everyone.", "Delete");
+    if (!ok) return;
+    try {
+      const res = await apiFetch(`/api/chat/messages/${msgId}`, { method: "DELETE" });
+      if (res.ok) {
+        const el = document.getElementById(`chat-msg-${msgId}`);
+        if (el) el.remove();
+      }
+    } catch (_) {
+      showToast("Could not delete message.", "error");
+    }
+  }
+
+  window.addEventListener("beforeunload", () => {
+    if (socket) socket.close();
+    stopFallbackPolling();
+  });
+
+  // Boot chat
+  (async () => {
+    const params = new URLSearchParams(window.location.search);
+    const requestedRoom = params.get("room");
+    if (requestedRoom) activeRoom = requestedRoom;
+    await loadRoomsAndDms();
+    await openRoom(activeRoom, false);
+    if (!requestedRoom && window.innerWidth <= 760) {
+      document.getElementById("chat-shell").classList.remove("in-room");
+    }
+  })();
+</script>
+{% endblock %}

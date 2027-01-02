@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="{{ user.theme if user else 'dark' }}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>{% block title %}YoruNote — Cozy · Comfort · Safe{% endblock %}</title>
+  <link rel="icon" type="image/png" href="/static/images/favicon.png" />
+  <link rel="apple-touch-icon" href="/static/images/icon-192.png" />
+  <link rel="manifest" href="/static/manifest.json" />
+  <meta name="theme-color" content="{{ '#fdf7fb' if (user and user.theme == 'light') else '#100d1a' }}" />
+  <link rel="stylesheet" href="/static/css/theme.css" />
+  {% block head_extra %}{% endblock %}
+</head>
+<body>
+  <!-- Mobile Top Header -->
+  <header class="mobile-header">
+    <a href="/feed" style="display:flex; align-items:center; text-decoration:none;">
+      <img class="logo-img logo-dark" src="/static/images/yorunote-wordmark-dark.png" alt="YoruNote" />
+      <img class="logo-img logo-light" src="/static/images/yorunote-wordmark.png" alt="YoruNote" />
+    </a>
+    <div class="mobile-actions">
+      <button class="icon-btn" onclick="toggleAppTheme(true)" title="Toggle Day / Night mode" aria-label="Toggle theme">
+        <span data-theme-icon></span>
+      </button>
+      <a href="/notifications" class="icon-btn" style="position:relative; text-decoration:none;" title="Notifications" aria-label="Notifications">
+        <svg class="ico" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+        <span class="nav-badge {{ '' if user.unread_notifications else 'hidden' }}" data-notif-badge style="position:absolute; top:2px; right:2px; min-width:16px; height:16px; font-size:0.65rem;">{{ user.unread_notifications or '' }}</span>
+      </a>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <!-- Left Sidebar (Laptop & Tablet) -->
+    <aside class="sidebar-left">
+      <div>
+        <a href="/feed" class="sidebar-brand" aria-label="YoruNote Home">
+          <img class="logo-img logo-dark" src="/static/images/yorunote-wordmark-dark.png" alt="YoruNote" />
+          <img class="logo-img logo-light" src="/static/images/yorunote-wordmark.png" alt="YoruNote" />
+        </a>
+
+        <nav class="nav-list">
+          <a href="/feed" class="side-link {{ 'active' if active_nav == 'home' else '' }}">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9.5"/></svg>
+            <span class="label">Home</span>
+          </a>
+          <a href="/explore" class="side-link {{ 'active' if active_nav == 'explore' else '' }}">
+            <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <span class="label">Explore</span>
+          </a>
+          <a href="/chat" class="side-link {{ 'active' if active_nav == 'chat' else '' }}">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 20.5l1.4-5.4A8.5 8.5 0 1 1 21 11.5Z"/></svg>
+            <span class="label">Live Chat</span>
+          </a>
+          <a href="/notifications" class="side-link {{ 'active' if active_nav == 'notifications' else '' }}">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+            <span class="label">Alerts</span>
+            <span class="nav-badge {{ '' if user.unread_notifications else 'hidden' }}" data-notif-badge>{{ user.unread_notifications or '' }}</span>
+          </a>
+          <a href="/bookmarks" class="side-link {{ 'active' if active_nav == 'bookmarks' else '' }}">
+            <svg class="ico" viewBox="0 0 24 24"><path d="M6 4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v17l-6-4-6 4V4Z"/></svg>
+            <span class="label">Saved</span>
+          </a>
+          <a href="/profile" class="side-link {{ 'active' if active_nav == 'profile' else '' }}">
+            <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+            <span class="label">Profile</span>
+          </a>
+        </nav>
+
+        <button class="btn sidebar-cta" onclick="openModal('compose-modal')">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <span class="label">Write a Note</span>
+        </button>
+      </div>
+
+      <div class="sidebar-footer">
+        <button class="theme-pill" onclick="toggleAppTheme(true)">
+          <span class="theme-pill-left">
+            <span data-theme-icon></span>
+            <span class="label" data-theme-label>Night mode</span>
+          </span>
+          <span class="theme-switch-dot"></span>
+        </button>
+
+        <a href="/profile" class="user-mini-card">
+          <img class="avatar avatar-sm" src="{{ user.avatar_url or '/static/avatars/default.png' }}" alt="@{{ user.user_handle }}" onerror="this.src='/static/avatars/default.png'" />
+          <div class="user-mini-meta">
+            <div class="user-mini-name">{{ user.username }}</div>
+            <div class="user-mini-handle">@{{ user.user_handle }}</div>
+          </div>
+        </a>
+      </div>
+    </aside>
+
+    <!-- Main Center Column -->
+    <main class="main-col">
+      {% block content %}{% endblock %}
+    </main>
+
+    <!-- Right Sidebar (Laptop Widgets) -->
+    <aside class="sidebar-right">
+      {% block right_rail %}
+      <form class="search-wrap" action="/explore" method="get">
+        <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input class="search-input" type="text" name="q" placeholder="Search notes, #tags, @users..." />
+      </form>
+
+      <div class="widget-card lounge-card">
+        <div class="widget-title">
+          <span class="widget-title-left">
+            <svg class="ico ico-sm" style="color:var(--pink-strong);" viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 20.5l1.4-5.4A8.5 8.5 0 1 1 21 11.5Z"/></svg>
+            Night Lounge
+          </span>
+          <span class="live-pill"><span class="live-dot"></span> Live</span>
+        </div>
+        <p style="font-size:0.84rem; color:var(--text-soft); margin:0 0 12px; line-height:1.5;">
+          Cozy real-time chat rooms & private DMs. Drop in anytime.
+        </p>
+        <a href="/chat" class="btn btn-sky btn-sm" style="width:100%;">Join Live Chat</a>
+      </div>
+
+      <div class="widget-card">
+        <h3 class="widget-title">
+          <span class="widget-title-left">
+            <svg class="ico ico-sm" style="color:var(--sky);" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/></svg>
+            Trending Tags
+          </span>
+        </h3>
+        <div id="rail-trending-tags">
+          <div style="font-size:0.82rem; color:var(--text-muted);">Loading...</div>
+        </div>
+      </div>
+
+      <div class="widget-card">
+        <h3 class="widget-title">
+          <span class="widget-title-left">
+            <svg class="ico ico-sm" style="color:var(--pink);" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20a7 7 0 0 1 14 0"/><path d="M19 8v6M16 11h6"/></svg>
+            Souls to Follow
+          </span>
+        </h3>
+        <div id="rail-suggested-users">
+          <div style="font-size:0.82rem; color:var(--text-muted);">Loading...</div>
+        </div>
+      </div>
+      {% endblock %}
+    </aside>
+  </div>
+
+  <!-- Mobile Floating Compose Button -->
+  {% if active_nav != 'chat' %}
+  <button class="mobile-fab" onclick="openModal('compose-modal')" aria-label="Write a note">
+    <svg class="ico ico-lg" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+  {% endif %}
+
+  <!-- Mobile Bottom Navigation -->
+  <nav class="bottom-nav">
+    <a href="/feed" class="bottom-item {{ 'active' if active_nav == 'home' else '' }}">
+      <svg class="ico" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9.5"/></svg>
+      <span>Home</span>
+    </a>
+    <a href="/explore" class="bottom-item {{ 'active' if active_nav == 'explore' else '' }}">
+      <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <span>Explore</span>
+    </a>
+    <a href="/chat" class="bottom-item {{ 'active' if active_nav == 'chat' else '' }}">
+      <svg class="ico" viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 20.5l1.4-5.4A8.5 8.5 0 1 1 21 11.5Z"/></svg>
+      <span>Chat</span>
+    </a>
+    <a href="/profile" class="bottom-item {{ 'active' if active_nav == 'profile' else '' }}">
+      <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+      <span>Profile</span>
+    </a>
+  </nav>
+
+  <!-- Quick Compose Modal -->
+  <div class="modal-backdrop" id="compose-modal">
+    <div class="card modal-card">
+      <div class="modal-head">
+        <h3 class="modal-title">Write a Note</h3>
+        <button class="icon-btn" onclick="closeModal('compose-modal')" aria-label="Close">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <form onsubmit="submitModalNote(event)">
+        <textarea id="modal-note-input" rows="4" maxlength="1000" placeholder="What's softly on your heart right now? Use #hashtags or @mentions..." required></textarea>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:12px;">
+          <select id="modal-note-mood" style="width:auto; padding:8px 12px; font-size:0.84rem;">
+            <option value="">No mood</option>
+            <option value="dreamy">Dreamy</option>
+            <option value="soft">Soft</option>
+            <option value="cozy">Cozy</option>
+            <option value="heart">Heartfelt</option>
+            <option value="midnight">Midnight</option>
+            <option value="rainy">Rainy</option>
+          </select>
+          <button type="submit" class="btn" id="modal-note-submit">Share Note</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="page-user-meta" data-user-id="{{ user.id }}" data-handle="{{ user.user_handle }}" style="display:none;"></div>
+  <script src="/static/js/app.js"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

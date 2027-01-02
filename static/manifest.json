@@ -1,19 +1,19 @@
 {
-  "name": "YoruNote 夜ノート",
+  "name": "YoruNote — Cozy · Comfort · Safe",
   "short_name": "YoruNote",
   "start_url": "/feed",
   "display": "standalone",
-  "background_color": "#111019",
-  "theme_color": "#ffb7c5",
-  "description": "A soft, quiet Japanese corner for your unspoken feelings.",
+  "background_color": "#120f1c",
+  "theme_color": "#f497b6",
+  "description": "A cozy, girlish, safe corner for quiet thoughts, notes, and live late-night chats.",
   "icons": [
     {
-      "src": "https://api.dicebear.com/9.x/shapes/png?seed=yorunote&backgroundColor=ffb7c5",
+      "src": "/static/images/icon-192.png",
       "sizes": "192x192",
       "type": "image/png"
     },
     {
-      "src": "https://api.dicebear.com/9.x/shapes/png?seed=yorunote&backgroundColor=ffb7c5",
+      "src": "/static/images/icon-512.png",
       "sizes": "512x512",
       "type": "image/png"
     }

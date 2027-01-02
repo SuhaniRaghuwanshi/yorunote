@@ -1,237 +1,306 @@
-<!DOCTYPE html>
-<html lang="en" data-theme="{{ user.theme }}">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>@{{ profile.user_handle }} — YoruNote</title>
-  <link rel="stylesheet" href="/static/css/theme.css" />
-</head>
-<body>
-  <header class="top-bar">
-    <a href="/feed" class="brand">← YoruNote</a>
-    {% if is_own %}
-    <div style="position:relative;">
-      <button class="btn btn-ghost" onclick="toggleProfileMenu()" style="padding:8px 14px;">☰ Menu</button>
-      <div id="profile-dropdown" class="card" style="display:none; position:absolute; right:0; top:48px; width:190px; padding:8px; z-index:100;">
-        <div class="settings-row" style="padding:10px;" onclick="openModal('edit-modal')">✏️ Edit Profile</div>
-        <div class="settings-row" style="padding:10px;" onclick="openModal('settings-modal')">⚙️ Settings</div>
+{% extends "base.html" %}
+{% block title %}@{{ profile.user_handle }} — YoruNote{% endblock %}
+
+{% block content %}
+<header class="page-header">
+  <div style="display:flex; align-items:center; gap:10px;">
+    <a href="/feed" class="icon-btn" title="Back to Home">
+      <svg class="ico" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+    </a>
+    <div>
+      <h1 class="page-title">{{ profile.username }}</h1>
+      <div class="page-subtitle">{{ posts_count }} note{{ '' if posts_count == 1 else 's' }}</div>
+    </div>
+  </div>
+  {% if is_own %}
+  <button class="icon-btn" onclick="openModal('settings-modal')" title="Settings" aria-label="Settings">
+    <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z"/></svg>
+  </button>
+  {% endif %}
+</header>
+
+<div class="main-inner">
+  <section class="card profile-card">
+    <div class="profile-banner"></div>
+    <div class="profile-inner">
+      <div class="profile-top-row">
+        <img
+          class="avatar avatar-lg"
+          src="{{ profile.avatar_url or '/static/avatars/default.png' }}"
+          alt="@{{ profile.user_handle }}"
+          onerror="this.src='/static/avatars/default.png'"
+        />
+        <div class="profile-actions">
+          {% if is_own %}
+            <button class="btn btn-ghost btn-sm" onclick="openModal('edit-modal')">Edit Profile</button>
+            <button class="btn btn-ghost btn-sm" onclick="openModal('settings-modal')">Settings</button>
+          {% elif not is_blocked %}
+            <a href="/chat?room={{ dm_room }}" class="btn btn-sky btn-sm">Message</a>
+            <button
+              class="btn {{ 'btn-ghost' if is_following else '' }} btn-sm"
+              data-profile="true"
+              onclick="toggleFollowUser({{ profile.id }}, this)"
+            >{{ 'Following' if is_following else 'Follow' }}</button>
+            <button class="btn btn-danger btn-sm" onclick="toggleBlock({{ profile.id }})">Block</button>
+          {% elif is_blocked_by_me %}
+            <button class="btn btn-ghost btn-sm" onclick="toggleBlock({{ profile.id }})">Unblock</button>
+          {% endif %}
+        </div>
+      </div>
+
+      <h2 style="margin:0; font-size:1.25rem; font-family:'Quicksand','Plus Jakarta Sans',sans-serif;">{{ profile.username }}</h2>
+      <div style="color:var(--pink); font-weight:700; font-size:0.88rem; margin-top:2px;">@{{ profile.user_handle }}</div>
+      <p style="color:var(--text-soft); font-size:0.93rem; line-height:1.5; margin:10px 0 0;">{{ profile.bio }}</p>
+
+      <div class="profile-stats">
+        <span><strong>{{ posts_count }}</strong> Notes</span>
+        <span><strong id="profile-followers-count">{{ followers_count }}</strong> Followers</span>
+        <span><strong>{{ following_count }}</strong> Following</span>
       </div>
     </div>
-    {% endif %}
-  </header>
+  </section>
 
-  <main class="container">
-    <div class="card" style="text-align:center;">
-      <img
-        src="{{ profile.avatar_url }}"
-        onerror="this.src='https://api.dicebear.com/9.x/thumbs/svg?seed={{ profile.user_handle }}'"
-        data-own="{{ 'true' if is_own else 'false' }}"
-        onclick="if (this.dataset.own === 'true') toggleProfileMenu()"
-        style="width:86px; height:86px; border-radius:50%; object-fit:cover; border:3px solid var(--sakura); cursor:pointer;"
-      />
-      <h3 style="margin:10px 0 2px;">{{ profile.username }}</h3>
-      <div style="color:var(--lavender); font-weight:700; font-size:0.9rem;">@{{ profile.user_handle }}</div>
-      <p style="color:var(--text-muted); font-size:0.92rem; margin:12px auto 14px; max-width:420px;">{{ profile.bio }}</p>
+  {% if is_blocked %}
+    <div class="card empty-state">
+      <div class="empty-title">Profile restricted</div>
+      <div style="font-size:0.86rem;">Notes are hidden while a block is active.</div>
+    </div>
+  {% else %}
+    <div class="tabs-bar" style="border-radius:18px 18px 0 0; overflow:hidden; margin-bottom:14px; border:1px solid var(--border);">
+      <button class="tab-btn active" id="ptab-notes" onclick="switchProfileTab('notes')">Notes</button>
+      <button class="tab-btn" id="ptab-liked" onclick="switchProfileTab('liked')">Liked</button>
+    </div>
+    <div id="user-posts"></div>
+  {% endif %}
+</div>
 
-      {% if is_own %}
-      <div style="display:flex; justify-content:center; gap:10px;">
-        <button class="btn btn-ghost" onclick="openModal('edit-modal')">✏️ Edit Profile</button>
-        <button class="btn btn-ghost" onclick="openModal('settings-modal')">⚙️ Settings</button>
-      </div>
-      {% else %}
-      <button id="block-btn" class="btn btn-danger" data-target="{{ profile.id }}" onclick="toggleBlock(this.dataset.target)">
-        {{ 'Unblock User' if is_blocked_by_me else '🚫 Block User' }}
+{% if is_own %}
+<!-- Edit Profile Modal -->
+<div class="modal-backdrop" id="edit-modal">
+  <div class="card modal-card">
+    <div class="modal-head">
+      <h3 class="modal-title">Edit Profile</h3>
+      <button class="icon-btn" onclick="closeModal('edit-modal')" aria-label="Close">
+        <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
-      {% endif %}
+    </div>
+    <form id="edit-profile-form" style="display:flex; flex-direction:column; gap:12px;">
+      <div>
+        <label style="display:block; font-size:0.78rem; font-weight:700; color:var(--text-muted); margin:0 0 5px 4px;">AVATAR (PNG, JPG, WEBP, GIF — max 5 MB)</label>
+        <input type="file" name="avatar" accept="image/png,image/jpeg,image/webp,image/gif" />
+      </div>
+      <div>
+        <label style="display:block; font-size:0.78rem; font-weight:700; color:var(--text-muted); margin:0 0 5px 4px;">DISPLAY NAME</label>
+        <input type="text" name="username" maxlength="40" value="{{ profile.username }}" required />
+      </div>
+      <div>
+        <label style="display:block; font-size:0.78rem; font-weight:700; color:var(--text-muted); margin:0 0 5px 4px;">USER ID</label>
+        <input type="text" name="user_handle" maxlength="24" value="{{ profile.user_handle }}" required />
+      </div>
+      <div>
+        <label style="display:block; font-size:0.78rem; font-weight:700; color:var(--text-muted); margin:0 0 5px 4px;">BIO</label>
+        <textarea name="bio" rows="3" maxlength="160" placeholder="Write something soft about you...">{{ profile.bio }}</textarea>
+      </div>
+      <button type="submit" class="btn" id="edit-save-btn">Save Changes</button>
+    </form>
+  </div>
+</div>
+
+<!-- Settings Modal -->
+<div class="modal-backdrop" id="settings-modal">
+  <div class="card modal-card">
+    <div class="modal-head">
+      <h3 class="modal-title">Settings & Privacy</h3>
+      <button class="icon-btn" onclick="closeModal('settings-modal')" aria-label="Close">
+        <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
     </div>
 
-    {% if is_blocked %}
-      <div class="card" style="text-align:center; color:var(--text-muted);">
-        This profile is restricted because a block is active.
+    <div style="font-size:0.72rem; font-weight:800; letter-spacing:0.08em; color:var(--text-muted); margin:0 0 6px 6px;">APPEARANCE</div>
+    <div class="settings-group">
+      <div class="settings-row" onclick="toggleAppTheme(true)">
+        <span class="settings-row-left">
+          <span data-theme-icon></span>
+          <span>Theme</span>
+        </span>
+        <strong style="color:var(--pink); font-size:0.86rem;" data-theme-label>{{ 'Day mode' if user.theme == 'light' else 'Night mode' }}</strong>
       </div>
-    {% else %}
-      <h4 style="margin:16px 4px 10px; color:var(--sakura);">📝 Shared Feelings</h4>
-      <div id="user-posts"></div>
-    {% endif %}
-  </main>
+    </div>
 
-  <!-- MODAL 1: EDIT PROFILE -->
-  <div class="modal-backdrop" id="edit-modal">
-    <div class="card" style="width:100%; max-width:420px;">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
-        <h3 style="margin:0; color:var(--sakura);">✏️ Edit Profile</h3>
-        <button onclick="closeModal('edit-modal')" style="background:none; border:none; color:var(--text-muted); font-size:1.2rem; cursor:pointer;">✕</button>
+    <div style="font-size:0.72rem; font-weight:800; letter-spacing:0.08em; color:var(--text-muted); margin:12px 0 6px 6px;">SECURITY & PRIVACY</div>
+    <div class="settings-group">
+      <div class="settings-row" onclick="toggleSettingsDrawer('pw-box')">
+        <span class="settings-row-left">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+          <span>Change Password</span>
+        </span>
+        <span style="color:var(--text-muted);">›</span>
       </div>
-      <form id="edit-profile-form" style="display:flex; flex-direction:column; gap:12px;">
-        <label style="font-size:0.85rem; color:var(--text-muted);">Profile Picture</label>
-        <input type="file" name="avatar" accept="image/*" />
-        <input type="text" name="username" value="{{ profile.username }}" placeholder="Display Name" required />
-        <input type="text" name="user_handle" value="{{ profile.user_handle }}" placeholder="User ID" required />
-        <textarea name="bio" rows="3" placeholder="Write your bio...">{{ profile.bio }}</textarea>
-        <button type="submit" class="btn">Save Changes ✨</button>
-      </form>
+      <div id="pw-box" style="display:none; padding:12px 14px; border-bottom:1px solid var(--border);">
+        <input type="password" id="old-pw" placeholder="Current password" style="margin-bottom:8px;" />
+        <input type="password" id="new-pw" placeholder="New password (min 6 chars)" style="margin-bottom:10px;" />
+        <button class="btn btn-sm" style="width:100%;" onclick="changePassword()">Update Password</button>
+      </div>
+
+      <div class="settings-row" onclick="loadBlockedList()">
+        <span class="settings-row-left">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/></svg>
+          <span>Blocked Accounts</span>
+        </span>
+        <span style="color:var(--text-muted);">›</span>
+      </div>
+      <div id="blocked-list-box" style="display:none; padding:10px 14px;"></div>
+    </div>
+
+    <div class="settings-group" style="margin-bottom:0;">
+      <div class="settings-row" style="color:var(--danger);" onclick="logoutUser()">
+        <span class="settings-row-left">
+          <svg class="ico ico-sm" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/></svg>
+          <span>Log Out</span>
+        </span>
+      </div>
     </div>
   </div>
+</div>
+{% endif %}
 
-  <!-- MODAL 2: SETTINGS -->
-  <div class="modal-backdrop" id="settings-modal">
-    <div class="card" style="width:100%; max-width:440px; max-height:85vh; overflow-y:auto;">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
-        <h3 style="margin:0; color:var(--sakura);">⚙️ Settings & Privacy</h3>
-        <button onclick="closeModal('settings-modal')" style="background:none; border:none; color:var(--text-muted); font-size:1.2rem; cursor:pointer;">✕</button>
-      </div>
+<div id="profile-meta"
+     data-handle="{{ profile.user_handle }}"
+     data-blocked="{{ 'true' if is_blocked else 'false' }}"
+     style="display:none;"></div>
+{% endblock %}
 
-      <div style="font-size:0.8rem; color:var(--text-muted); margin:0 0 6px 6px;">APPEARANCE</div>
-      <div class="settings-group">
-        <div class="settings-row" onclick="toggleTheme()">
-          <span>🌓 App Theme (Japanese Dark / Light)</span>
-          <strong id="theme-label" style="color:var(--sakura); text-transform:capitalize;">{{ user.theme }}</strong>
-        </div>
-      </div>
+{% block scripts %}
+<script>
+  const CURRENT_USER_ID = Number(document.getElementById("page-user-meta").dataset.userId);
+  const PMETA = document.getElementById("profile-meta").dataset;
+  const PROFILE_HANDLE = PMETA.handle;
+  const IS_BLOCKED = PMETA.blocked === "true";
 
-      <div style="font-size:0.8rem; color:var(--text-muted); margin:12px 0 6px 6px;">SECURITY & PRIVACY</div>
-      <div class="settings-group">
-        <div class="settings-row" onclick="toggleSection('pw-box')">
-          <span>🔐 Change Password</span>
-          <span>›</span>
-        </div>
-        <div id="pw-box" style="display:none; padding:12px; background:var(--bg-elevated);">
-          <input type="password" id="old-pw" placeholder="Current Password" style="margin-bottom:8px;" />
-          <input type="password" id="new-pw" placeholder="New Password (min 6 chars)" style="margin-bottom:8px;" />
-          <button class="btn" style="width:100%;" onclick="changePassword()">Update Password</button>
-        </div>
-
-        <div class="settings-row" onclick="loadBlockedList()">
-          <span>🚫 Blocked Accounts</span>
-          <span>›</span>
-        </div>
-        <div id="blocked-list-box" style="display:none; padding:12px; background:var(--bg-elevated);"></div>
-      </div>
-
-      <div class="settings-group">
-        <div class="settings-row" style="color:var(--danger); font-weight:700;" onclick="logoutUser()">
-          <span>🚪 Log Out</span>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <nav class="bottom-nav">
-    <a href="/feed" class="nav-item">🏠<span>Home</span></a>
-    <a href="/feed?tab=explore" class="nav-item">🔍<span>Trending</span></a>
-    <a href="/profile" class="nav-item active">👤<span>Profile</span></a>
-  </nav>
-
-  <div id="page-meta"
-       data-user-id="{{ user.id }}"
-       data-handle="{{ profile.user_handle }}"
-       data-blocked="{{ 'true' if is_blocked else 'false' }}"
-       style="display:none;"></div>
-
-  <script src="/static/js/app.js"></script>
-  <script>
-    const meta = document.getElementById("page-meta").dataset;
-    const CURRENT_USER_ID = Number(meta.userId);
-    const PROFILE_HANDLE = meta.handle;
-    const IS_BLOCKED = meta.blocked === "true";
-
-    if (!IS_BLOCKED) {
-      fetch(`/api/posts?filter_handle=${PROFILE_HANDLE}`)
-        .then(r => r.json())
-        .then(posts => renderPostList(posts, "user-posts", CURRENT_USER_ID));
-    }
-
-    function toggleProfileMenu() {
-      const menu = document.getElementById("profile-dropdown");
-      if (menu) {
-        menu.style.display = menu.style.display === "none" ? "block" : "none";
+  async function loadProfilePosts(tab = "notes") {
+    if (IS_BLOCKED) return;
+    const params = new URLSearchParams({ filter_handle: PROFILE_HANDLE, limit: "30" });
+    if (tab === "liked") params.set("tab", "liked");
+    try {
+      const res = await apiFetch(`/api/posts?${params.toString()}`);
+      if (res.ok) {
+        renderPostList(await res.json(), "user-posts", CURRENT_USER_ID);
       }
-    }
+    } catch (_) {}
+  }
 
-    function openModal(id) {
-      const menu = document.getElementById("profile-dropdown");
-      if (menu) menu.style.display = "none";
-      document.getElementById(id).classList.add("open");
-    }
+  function switchProfileTab(tab) {
+    document.getElementById("ptab-notes").classList.toggle("active", tab === "notes");
+    document.getElementById("ptab-liked").classList.toggle("active", tab === "liked");
+    loadProfilePosts(tab);
+  }
 
-    function closeModal(id) {
-      document.getElementById(id).classList.remove("open");
-    }
+  function toggleSettingsDrawer(id) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = el.style.display === "none" ? "block" : "none";
+  }
 
-    function toggleSection(id) {
-      const el = document.getElementById(id);
-      el.style.display = el.style.display === "none" ? "block" : "none";
-    }
-
-    const editForm = document.getElementById("edit-profile-form");
-    if (editForm) {
-      editForm.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const formData = new FormData(editForm);
-        const res = await fetch("/api/profile/update", { method: "POST", body: formData });
+  const editForm = document.getElementById("edit-profile-form");
+  if (editForm) {
+    editForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("edit-save-btn");
+      btn.disabled = true;
+      try {
+        const res = await apiFetch("/api/profile/update", {
+          method: "POST",
+          body: new FormData(editForm),
+        });
+        const data = await res.json();
         if (res.ok) {
+          showToast("Profile updated", "success");
           window.location.href = "/profile";
         } else {
-          const err = await res.json();
-          alert(err.detail || "Update failed");
+          showToast(data.detail || "Could not save profile.", "error");
         }
-      });
-    }
-
-    async function toggleTheme() {
-      const current = document.documentElement.getAttribute("data-theme");
-      const next = current === "dark" ? "light" : "dark";
-      const res = await fetch("/api/settings/theme", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ theme: next })
-      });
-      if (res.ok) {
-        document.documentElement.setAttribute("data-theme", next);
-        document.getElementById("theme-label").textContent = next;
+      } catch (_) {
+        showToast("Network error while saving.", "error");
+      } finally {
+        btn.disabled = false;
       }
-    }
+    });
+  }
 
-    async function changePassword() {
-      const old_password = document.getElementById("old-pw").value;
-      const new_password = document.getElementById("new-pw").value;
-      const res = await fetch("/api/settings/password", {
+  async function changePassword() {
+    const oldEl = document.getElementById("old-pw");
+    const newEl = document.getElementById("new-pw");
+    try {
+      const res = await apiFetch("/api/settings/password", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ old_password, new_password })
+        body: JSON.stringify({ old_password: oldEl.value, new_password: newEl.value }),
       });
       const data = await res.json();
-      alert(res.ok ? "Password updated securely!" : (data.detail || "Error updating password"));
-    }
-
-    async function loadBlockedList() {
-      const box = document.getElementById("blocked-list-box");
-      if (box.style.display === "block") {
-        box.style.display = "none";
-        return;
+      if (res.ok) {
+        oldEl.value = "";
+        newEl.value = "";
+        showToast("Password updated securely", "success");
+      } else {
+        showToast(data.detail || "Error updating password.", "error");
       }
-      box.style.display = "block";
-      const res = await fetch("/api/settings/blocked");
+    } catch (_) {
+      showToast("Network error.", "error");
+    }
+  }
+
+  async function loadBlockedList() {
+    const box = document.getElementById("blocked-list-box");
+    if (box.style.display === "block") {
+      box.style.display = "none";
+      return;
+    }
+    box.style.display = "block";
+    try {
+      const res = await apiFetch("/api/settings/blocked");
+      if (!res.ok) return;
       const list = await res.json();
       box.innerHTML = list.length
-        ? list.map(u => `<div style="display:flex; justify-content:space-between; align-items:center; padding:6px 0;"><span>@${u.user_handle}</span><button class="btn btn-ghost" style="padding:4px 10px;" onclick="unblockFromSettings(${u.id})">Unblock</button></div>`).join("")
-        : `<div style="font-size:0.85rem; color:var(--text-muted);">No blocked accounts.</div>`;
-    }
+        ? list
+            .map(
+              (u) => `
+          <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 0;">
+            <span style="font-size:0.86rem; font-weight:600;">@${escapeHtml(u.user_handle)}</span>
+            <button class="btn btn-ghost btn-sm" onclick="unblockFromSettings(${u.id})">Unblock</button>
+          </div>`
+            )
+            .join("")
+        : `<div style="font-size:0.84rem; color:var(--text-muted);">No blocked accounts.</div>`;
+    } catch (_) {}
+  }
 
-    async function unblockFromSettings(id) {
-      await fetch(`/api/block/${id}`, { method: "POST" });
-      loadBlockedList();
-    }
+  async function unblockFromSettings(id) {
+    try {
+      const res = await apiFetch(`/api/block/${id}`, { method: "POST" });
+      if (res.ok) {
+        showToast("Account unblocked", "success");
+        const box = document.getElementById("blocked-list-box");
+        box.style.display = "none";
+        loadBlockedList();
+      }
+    } catch (_) {}
+  }
 
-    async function toggleBlock(targetId) {
-      const res = await fetch(`/api/block/${targetId}`, { method: "POST" });
+  async function toggleBlock(targetId) {
+    const ok = await askConfirm("Update block status?", "Blocked users cannot view your notes, follow you, reply, or message you.", "Confirm");
+    if (!ok) return;
+    try {
+      const res = await apiFetch(`/api/block/${targetId}`, { method: "POST" });
       if (res.ok) window.location.reload();
+    } catch (_) {
+      showToast("Could not update block.", "error");
     }
+  }
 
-    async function logoutUser() {
-      await fetch("/api/logout", { method: "POST" });
-      window.location.href = "/auth";
-    }
-  </script>
-</body>
-</html>
+  async function logoutUser() {
+    await fetch("/api/logout", { method: "POST" });
+    window.location.href = "/auth";
+  }
+
+  loadProfilePosts("notes");
+</script>
+{% endblock %}

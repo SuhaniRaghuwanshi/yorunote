@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Note by @{{ post.user_handle }} — YoruNote{% endblock %}
+
+{% block content %}
+<header class="page-header">
+  <div style="display:flex; align-items:center; gap:10px;">
+    <a href="/feed" class="icon-btn" title="Back to Home">
+      <svg class="ico" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+    </a>
+    <h1 class="page-title">Note Thread</h1>
+  </div>
+</header>
+
+<div class="main-inner">
+  <div id="single-post"></div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const CURRENT_USER_ID = Number(document.getElementById("page-user-meta").dataset.userId);
+  const POST_DATA = {{ post | tojson }};
+  document.getElementById("single-post").innerHTML = buildPostCardHtml(POST_DATA, CURRENT_USER_ID);
+  const box = document.getElementById(`comments-box-${POST_DATA.id}`);
+  if (box) {
+    box.style.display = "block";
+    loadComments(POST_DATA.id);
+  }
+</script>
+{% endblock %}

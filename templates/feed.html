@@ -1,160 +1,263 @@
-<!DOCTYPE html>
-<html lang="en" data-theme="{{ user.theme }}">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>YoruNote — Feelings Wall</title>
-  <link rel="stylesheet" href="/static/css/theme.css" />
-  <link rel="manifest" href="/static/manifest.json" />
-  <meta name="theme-color" content="#111019" />
-</head>
-<body>
-  <header class="top-bar">
-    <a href="/feed" class="brand">🌙 YoruNote <span class="jp">心・気分</span></a>
-    <a href="/profile" style="text-decoration:none; color:var(--lavender); font-weight:700;">@{{ user.user_handle }}</a>
-  </header>
+{% extends "base.html" %}
+{% block title %}YoruNote — Home Feed{% endblock %}
 
-  <main class="container">
-    <div style="display:flex; gap:10px; margin-bottom:16px;">
-      <button id="btn-wall" class="btn" style="flex:1;" onclick="showSection('wall')">🌸 Feelings Wall</button>
-      <button id="btn-explore" class="btn btn-ghost" style="flex:1;" onclick="showSection('explore')">🔥 Search & Viral</button>
+{% block content %}
+<header class="page-header">
+  <div>
+    <h1 class="page-title" id="feed-heading">{{ 'Explore' if start_explore else 'Home' }}</h1>
+    <div class="page-subtitle" id="feed-subheading">{{ 'Discover trending tags, notes & cozy souls' if start_explore else 'Cozy · Comfort · Safe' }}</div>
+  </div>
+  <a href="/chat" class="btn btn-ghost btn-sm" style="padding:7px 13px;">
+    <span class="live-dot"></span>
+    <span>Lounge</span>
+  </a>
+</header>
+
+<!-- Home Tabs -->
+<div class="tabs-bar" id="home-tabs" style="{{ 'display:none;' if start_explore else '' }}">
+  <button class="tab-btn active" id="tab-foryou" onclick="switchFeedTab('foryou')">For You</button>
+  <button class="tab-btn" id="tab-following" onclick="switchFeedTab('following')">Following</button>
+</div>
+
+<div class="main-inner">
+  <!-- HOME SECTION -->
+  <section id="section-wall" style="{{ 'display:none;' if start_explore else '' }}">
+    <div class="card">
+      <form class="composer" onsubmit="postFeeling(event)">
+        <img class="avatar" src="{{ user.avatar_url or '/static/avatars/default.png' }}" alt="@{{ user.user_handle }}" onerror="this.src='/static/avatars/default.png'" />
+        <div class="composer-body">
+          <textarea
+            id="feeling-input"
+            class="composer-textarea"
+            maxlength="1000"
+            placeholder="Share a quiet thought tonight... use #hashtags or @mentions"
+            oninput="updateCounter()"
+          ></textarea>
+          <div class="composer-bar">
+            <div class="mood-pills" id="mood-pills">
+              <button type="button" class="mood-pill" data-mood="dreamy" onclick="pickMood(this)">Dreamy</button>
+              <button type="button" class="mood-pill" data-mood="soft" onclick="pickMood(this)">Soft</button>
+              <button type="button" class="mood-pill" data-mood="cozy" onclick="pickMood(this)">Cozy</button>
+              <button type="button" class="mood-pill" data-mood="midnight" onclick="pickMood(this)">Midnight</button>
+            </div>
+            <div style="display:flex; align-items:center; gap:10px; margin-left:auto;">
+              <span class="char-count" id="char-count">0/1000</span>
+              <button type="submit" class="btn btn-sm" id="share-btn">Share</button>
+            </div>
+          </div>
+        </div>
+      </form>
     </div>
 
-    <!-- SECTION 1: MAIN FEELINGS WALL -->
-    <section id="section-wall">
-      <div class="card">
-        <textarea id="feeling-input" rows="3" placeholder="What's on your heart tonight? Use #hashtags... (Text only)"></textarea>
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px;">
-          <span style="font-size:0.8rem; color:var(--text-muted);">Only your @ID & words will show</span>
-          <button class="btn" onclick="postFeeling()">Share Feeling ✨</button>
-        </div>
+    <div id="wall-posts"></div>
+    <div id="load-more-wrap" style="text-align:center; padding:8px 0 18px; display:none;">
+      <button class="btn btn-ghost btn-sm" id="load-more-btn" onclick="loadWall(true)">Load older notes</button>
+    </div>
+  </section>
+
+  <!-- EXPLORE SECTION -->
+  <section id="section-explore" style="{{ '' if start_explore else 'display:none;' }}">
+    <div class="card" style="padding:14px 16px;">
+      <div class="search-wrap">
+        <svg class="ico ico-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input class="search-input" type="text" id="search-box" placeholder="Search @user, #hashtag, or keywords..." oninput="debouncedSearch()" />
       </div>
-      <div id="wall-posts"></div>
-    </section>
+      <div id="user-results" style="margin-top:8px;"></div>
+    </div>
 
-    <!-- SECTION 2: SEARCH & TRENDING -->
-    <section id="section-explore" style="display:none;">
-      <div class="card">
-        <input type="text" id="search-box" placeholder="Search @user_id or #hashtag..." oninput="handleSearch()" />
-        <div id="user-results" style="margin-top:10px;"></div>
-      </div>
+    <div class="card">
+      <h3 class="widget-title" style="margin-bottom:8px;">Trending Hashtags</h3>
+      <div id="explore-tags" style="display:flex; flex-wrap:wrap; gap:8px;"></div>
+    </div>
 
-      <div class="card">
-        <h4 style="margin:0 0 10px; color:var(--sakura);">✨ Trending Hashtags</h4>
-        <div id="trending-tags" style="display:flex; flex-wrap:wrap; gap:8px;"></div>
-      </div>
+    <h3 style="font-size:0.9rem; color:var(--text-muted); margin:16px 6px 10px; font-weight:700;" id="explore-list-label">Popular Notes</h3>
+    <div id="viral-posts"></div>
+  </section>
+</div>
+{% endblock %}
 
-      <h4 style="margin:16px 4px 10px; color:var(--lavender);">🔥 Viral Feelings</h4>
-      <div id="viral-posts"></div>
-    </section>
-  </main>
+{% block scripts %}
+<script>
+  const CURRENT_USER_ID = Number(document.getElementById("page-user-meta").dataset.userId);
+  let activeFeedTab = "foryou";
+  let selectedMood = "";
+  let oldestPostId = null;
+  let searchTimer = null;
+  let searchSeq = 0;
 
-  <nav class="bottom-nav">
-    <a href="#" class="nav-item active" id="nav-home" onclick="showSection('wall'); return false;">🏠<span>Home</span></a>
-    <a href="#" class="nav-item" id="nav-search" onclick="showSection('explore'); return false;">🔍<span>Trending</span></a>
-    <a href="/profile" class="nav-item">👤<span>Profile</span></a>
-  </nav>
-
-  <div id="feed-meta" data-user-id="{{ user.id }}" style="display:none;"></div>
-
-  <script src="/static/js/app.js"></script>
-  <script>
-    const CURRENT_USER_ID = Number(document.getElementById("feed-meta").dataset.userId);
-
-    async function loadWall() {
-      const res = await fetch("/api/posts");
-      const posts = await res.json();
-      renderPostList(posts, "wall-posts", CURRENT_USER_ID);
+  function pickMood(btn) {
+    const mood = btn.dataset.mood;
+    if (selectedMood === mood) {
+      selectedMood = "";
+      btn.classList.remove("active");
+    } else {
+      selectedMood = mood;
+      document.querySelectorAll("#mood-pills .mood-pill").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
     }
+  }
 
-    async function postFeeling() {
-      const box = document.getElementById("feeling-input");
-      const content = box.value.trim();
-      if (!content) return;
+  function updateCounter() {
+    const len = document.getElementById("feeling-input").value.length;
+    const el = document.getElementById("char-count");
+    el.textContent = `${len}/1000`;
+    el.classList.toggle("warn", len > 920);
+  }
 
-      const res = await fetch("/api/posts", {
+  function switchFeedTab(tab) {
+    activeFeedTab = tab;
+    oldestPostId = null;
+    document.getElementById("tab-foryou").classList.toggle("active", tab === "foryou");
+    document.getElementById("tab-following").classList.toggle("active", tab === "following");
+    loadWall(false);
+  }
+
+  async function loadWall(append = false) {
+    const params = new URLSearchParams({ tab: activeFeedTab, limit: "15" });
+    if (append && oldestPostId) params.set("before_id", String(oldestPostId));
+
+    try {
+      const res = await apiFetch(`/api/posts?${params.toString()}`);
+      if (!res.ok) return;
+      const posts = await res.json();
+      renderPostList(posts, "wall-posts", CURRENT_USER_ID, append);
+
+      if (posts.length) {
+        oldestPostId = posts[posts.length - 1].id;
+      }
+      document.getElementById("load-more-wrap").style.display = posts.length === 15 ? "block" : "none";
+    } catch (_) {
+      if (!append) showToast("Could not load notes right now.", "error");
+    }
+  }
+
+  async function postFeeling(e) {
+    e.preventDefault();
+    const input = document.getElementById("feeling-input");
+    const btn = document.getElementById("share-btn");
+    const content = input.value.trim();
+    if (!content) return;
+
+    btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/posts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content })
+        body: JSON.stringify({ content, mood: selectedMood }),
       });
       if (res.ok) {
-        box.value = "";
-        loadWall();
+        input.value = "";
+        selectedMood = "";
+        document.querySelectorAll("#mood-pills .mood-pill").forEach((b) => b.classList.remove("active"));
+        updateCounter();
+        showToast("Your note is live", "success");
+        oldestPostId = null;
+        await loadWall(false);
+        loadRightSidebarWidgets();
+      } else {
+        const err = await res.json();
+        showToast(err.detail || "Could not post note.", "error");
       }
+    } catch (_) {
+      showToast("Network error while sharing.", "error");
+    } finally {
+      btn.disabled = false;
     }
+  }
 
-    async function loadExplore() {
+  async function loadExplore() {
+    try {
       const [viralRes, tagRes] = await Promise.all([
-        fetch("/api/posts?trending=true"),
-        fetch("/api/trending/hashtags")
+        apiFetch("/api/posts?trending=true&limit=20"),
+        apiFetch("/api/trending/hashtags"),
       ]);
-      const viralPosts = await viralRes.json();
-      const tags = await tagRes.json();
+      const viralPosts = viralRes.ok ? await viralRes.json() : [];
+      const tags = tagRes.ok ? await tagRes.json() : [];
 
+      document.getElementById("explore-list-label").textContent = "Popular Notes";
       renderPostList(viralPosts, "viral-posts", CURRENT_USER_ID);
-      document.getElementById("trending-tags").innerHTML = tags.length
-        ? tags.map(t => `<span class="action-chip" style="color:var(--sakura);" onclick="quickSearch('${t.tag}')">${t.tag} (${t.count})</span>`).join("")
-        : `<span style="color:var(--text-muted); font-size:0.85rem;">No hashtags yet</span>`;
+      document.getElementById("explore-tags").innerHTML = tags.length
+        ? tags
+            .map(
+              (t) => `<button type="button" class="mood-pill" style="color:var(--sky); border-color:var(--sky-soft); background:var(--sky-soft);" onclick="quickSearch(${JSON.stringify(t.tag)})">${escapeHtml(t.tag)} · ${t.count}</button>`
+            )
+            .join("")
+        : `<span style="color:var(--text-muted); font-size:0.84rem;">No trending tags yet.</span>`;
+    } catch (_) {}
+  }
+
+  function quickSearch(q) {
+    document.getElementById("search-box").value = q;
+    runSearch();
+  }
+
+  function debouncedSearch() {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(runSearch, 240);
+  }
+
+  async function runSearch() {
+    const q = document.getElementById("search-box").value.trim();
+    const mySeq = ++searchSeq;
+    const userResults = document.getElementById("user-results");
+
+    if (!q) {
+      userResults.innerHTML = "";
+      return loadExplore();
     }
 
-    function quickSearch(q) {
-      document.getElementById("search-box").value = q;
-      handleSearch();
-    }
-
-    async function handleSearch() {
-      const q = document.getElementById("search-box").value.trim();
-      if (!q) {
-        document.getElementById("user-results").innerHTML = "";
-        return loadExplore();
-      }
-      const [userRes, postRes] = await Promise.all([
-        fetch(`/api/search/users?q=${encodeURIComponent(q)}`),
-        fetch(`/api/posts?search=${encodeURIComponent(q)}`)
+    try {
+      const [uRes, pRes] = await Promise.all([
+        apiFetch(`/api/search/users?q=${encodeURIComponent(q)}`),
+        apiFetch(`/api/posts?search=${encodeURIComponent(q)}&limit=30`),
       ]);
-      const users = await userRes.json();
-      const posts = await postRes.json();
+      if (mySeq !== searchSeq) return; // ignore stale response
 
-      document.getElementById("user-results").innerHTML = users.map(u => `
-        <a href="/u/${u.user_handle}" style="display:flex; align-items:center; gap:10px; padding:8px; text-decoration:none; color:var(--text-main); border-bottom:1px solid var(--border);">
-          <img src="${u.avatar_url}" onerror="this.src='https://api.dicebear.com/9.x/thumbs/svg?seed=${u.user_handle}'" style="width:36px; height:36px; border-radius:50%; object-fit:cover;" />
-          <div>
-            <div style="font-weight:700;">${u.username}</div>
-            <div style="font-size:0.82rem; color:var(--lavender);">@${u.user_handle}</div>
-          </div>
-        </a>
-      `).join("");
+      const users = uRes.ok ? await uRes.json() : [];
+      const posts = pRes.ok ? await pRes.json() : [];
 
+      userResults.innerHTML = users
+        .map(
+          (u) => `
+        <div class="user-row">
+          <a href="/u/${encodeURIComponent(u.user_handle)}">
+            <img class="avatar avatar-sm" src="${safeAvatarUrl(u.avatar_url)}" alt="@${escapeHtml(u.user_handle)}" onerror="this.src='/static/avatars/default.png'" />
+          </a>
+          <a href="/u/${encodeURIComponent(u.user_handle)}" class="user-row-info">
+            <div class="user-row-name">${escapeHtml(u.username || u.user_handle)}</div>
+            <div class="user-row-handle">@${escapeHtml(u.user_handle)}</div>
+          </a>
+          <button class="btn ${u.is_following ? "btn-ghost" : ""} btn-sm" onclick="toggleFollowUser(${u.id}, this)">
+            ${u.is_following ? "Following" : "Follow"}
+          </button>
+        </div>`
+        )
+        .join("");
+
+      document.getElementById("explore-list-label").textContent = `Results for "${q}"`;
       renderPostList(posts, "viral-posts", CURRENT_USER_ID);
-    }
+    } catch (_) {}
+  }
 
-    function showSection(sec) {
-      const isWall = sec === "wall";
-      document.getElementById("section-wall").style.display = isWall ? "block" : "none";
-      document.getElementById("section-explore").style.display = isWall ? "none" : "block";
-      document.getElementById("btn-wall").className = isWall ? "btn" : "btn btn-ghost";
-      document.getElementById("btn-explore").className = isWall ? "btn btn-ghost" : "btn";
-      document.getElementById("nav-home").classList.toggle("active", isWall);
-      document.getElementById("nav-search").classList.toggle("active", !isWall);
-      if (!isWall) loadExplore();
-    }
+  window.onNoteCreated = () => {
+    oldestPostId = null;
+    loadWall(false);
+    loadRightSidebarWidgets();
+  };
 
-    for (let i = 0; i < 6; i++) {
-      const petal = document.createElement("div");
-      petal.className = "sakura-petal";
-      petal.style.left = `${Math.random() * 100}vw`;
-      petal.style.animationDuration = `${9 + Math.random() * 7}s`;
-      petal.style.animationDelay = `${Math.random() * 5}s`;
-      document.body.appendChild(petal);
-    }
-
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("tab") === "explore") {
-      showSection("explore");
-      if (params.get("q")) quickSearch(params.get("q"));
-    } else {
-      loadWall();
-    }
-  </script>
-</body>
-</html>
+  // Init page
+  const params = new URLSearchParams(window.location.search);
+  const isExplore = "{{ 'true' if start_explore else 'false' }}" === "true" || params.get("tab") === "explore";
+  if (isExplore) {
+    document.getElementById("section-wall").style.display = "none";
+    document.getElementById("home-tabs").style.display = "none";
+    document.getElementById("section-explore").style.display = "block";
+    document.getElementById("feed-heading").textContent = "Explore";
+    document.getElementById("feed-subheading").textContent = "Discover trending tags, notes & cozy souls";
+    loadExplore();
+    if (params.get("q")) quickSearch(params.get("q"));
+  } else {
+    loadWall(false);
+  }
+</script>
+{% endblock %}

@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}Alerts — YoruNote{% endblock %}
+
+{% block content %}
+<header class="page-header">
+  <div>
+    <h1 class="page-title">Alerts</h1>
+    <div class="page-subtitle">Likes, replies, follows, echoes & DMs</div>
+  </div>
+  <button class="btn btn-ghost btn-sm" onclick="markAllRead()">Mark all read</button>
+</header>
+
+<div class="main-inner">
+  <div id="notif-list"></div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  function notifVerb(type) {
+    if (type === "like") return "liked your note";
+    if (type === "reply") return "replied to your note";
+    if (type === "repost") return "echoed your note";
+    if (type === "follow") return "started following you";
+    if (type === "mention") return "mentioned you";
+    if (type === "dm") return "sent you a message";
+    return "interacted with you";
+  }
+
+  function notifLink(n) {
+    if (n.type === "dm") return "/chat";
+    if (n.post_id) return `/p/${n.post_id}`;
+    return `/u/${encodeURIComponent(n.user_handle)}`;
+  }
+
+  async function loadNotifications() {
+    const box = document.getElementById("notif-list");
+    try {
+      const res = await apiFetch("/api/notifications");
+      if (!res.ok) return;
+      const list = await res.json();
+      if (!list.length) {
+        box.innerHTML = `
+          <div class="card empty-state">
+            <div style="color:var(--pink); display:flex; justify-content:center;">${YORU_ICONS.bell}</div>
+            <div class="empty-title">All caught up</div>
+            <div style="font-size:0.86rem;">New likes, replies, and follows will softly appear here.</div>
+          </div>`;
+        return;
+      }
+      box.innerHTML = list
+        .map(
+          (n) => `
+        <a class="notif-item ${n.is_read ? "" : "unread"}" href="${notifLink(n)}">
+          <img class="avatar avatar-sm" src="${safeAvatarUrl(n.avatar_url)}" alt="@${escapeHtml(n.user_handle)}" onerror="this.src='/static/avatars/default.png'" />
+          <div class="notif-body">
+            <div>
+              <strong>${escapeHtml(n.username || n.user_handle)}</strong>
+              <span style="color:var(--text-muted);">@${escapeHtml(n.user_handle)}</span>
+              ${escapeHtml(notifVerb(n.type))}
+              <span style="color:var(--text-muted); font-size:0.78rem;">· ${escapeHtml(formatRelativeTime(n.created_at))}</span>
+            </div>
+            ${n.message && n.type !== "like" && n.type !== "repost" && n.type !== "follow" ? `<div class="notif-quote">"${escapeHtml(n.message)}"</div>` : ""}
+          </div>
+        </a>`
+        )
+        .join("");
+    } catch (_) {}
+  }
+
+  async function markAllRead() {
+    try {
+      const res = await apiFetch("/api/notifications/read-all", { method: "POST" });
+      if (res.ok) {
+        document.querySelectorAll("[data-notif-badge]").forEach((b) => b.classList.add("hidden"));
+        document.querySelectorAll(".notif-item.unread").forEach((el) => el.classList.remove("unread"));
+        showToast("All alerts marked as read", "success");
+      }
+    } catch (_) {}
+  }
+
+  loadNotifications();
+</script>
+{% endblock %}

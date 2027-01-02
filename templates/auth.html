@@ -3,61 +3,114 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>YoruNote 夜ノート — Login / Signup</title>
+  <title>YoruNote — Cozy · Comfort · Safe</title>
+  <link rel="icon" type="image/png" href="/static/images/favicon.png" />
+  <link rel="manifest" href="/static/manifest.json" />
+  <meta name="theme-color" content="#100d1a" />
   <link rel="stylesheet" href="/static/css/theme.css" />
+  <script>
+    try {
+      const saved = localStorage.getItem("yorunote_theme");
+      if (saved === "light" || saved === "dark") {
+        document.documentElement.setAttribute("data-theme", saved);
+      }
+    } catch (_) {}
+  </script>
 </head>
-<body style="display:flex; align-items:center; justify-content:center; min-height:100vh; padding:16px;">
-  <div class="card" style="width:100%; max-width:400px; text-align:center;">
-    <div style="font-size:2rem; margin-bottom:4px;">🌙</div>
-    <h2 style="margin:0; color:var(--sakura);">YoruNote <span style="font-size:0.95rem; color:var(--lavender);">夜ノート</span></h2>
-    <p style="color:var(--text-muted); font-size:0.9rem; margin-bottom:20px;">A soft, quiet corner for your unspoken feelings.</p>
+<body>
+  <button class="icon-btn auth-theme-btn" style="background:var(--bg-card); border:1px solid var(--border);" onclick="toggleAppTheme(false)" title="Toggle Day / Night mode" aria-label="Toggle theme">
+    <span data-theme-icon></span>
+  </button>
 
-    <div style="display:flex; gap:8px; margin-bottom:18px;">
-      <button id="tab-login" class="btn" style="flex:1;" onclick="switchAuth('login')">Login</button>
-      <button id="tab-signup" class="btn btn-ghost" style="flex:1;" onclick="switchAuth('signup')">Sign Up</button>
+  <main class="auth-page">
+    <div class="auth-grid">
+      <div class="auth-hero">
+        <img class="logo-img logo-dark" src="/static/images/yorunote-logo-dark.png" alt="YoruNote — Cozy, Comfort, Safe" />
+        <img class="logo-img logo-light" src="/static/images/yorunote-logo.png" alt="YoruNote — Cozy, Comfort, Safe" />
+        <p>A soft, dreamy little corner for your unspoken thoughts, late-night notes, and gentle real-time chats.</p>
+        <div class="auth-chips">
+          <span class="auth-chip">Cozy Notes</span>
+          <span class="auth-chip">Live Night Lounge</span>
+          <span class="auth-chip">Safe & Private DMs</span>
+          <span class="auth-chip">Day & Night Themes</span>
+        </div>
+      </div>
+
+      <section class="card auth-card">
+        <div class="auth-tabs">
+          <button type="button" id="tab-login" class="auth-tab active" onclick="switchAuth('login')">Sign In</button>
+          <button type="button" id="tab-signup" class="auth-tab" onclick="switchAuth('signup')">Create Account</button>
+        </div>
+
+        <form id="auth-form" style="display:flex; flex-direction:column; gap:13px;">
+          <div>
+            <label style="display:block; font-size:0.78rem; font-weight:700; color:var(--text-muted); margin:0 0 5px 4px;">USER ID</label>
+            <input type="text" id="user_handle" placeholder="e.g. sakura.diary" autocomplete="username" required />
+          </div>
+
+          <div id="name-field" style="display:none;">
+            <label style="display:block; font-size:0.78rem; font-weight:700; color:var(--text-muted); margin:0 0 5px 4px;">DISPLAY NAME</label>
+            <input type="text" id="username" maxlength="40" placeholder="e.g. Hana" />
+          </div>
+
+          <div>
+            <label style="display:block; font-size:0.78rem; font-weight:700; color:var(--text-muted); margin:0 0 5px 4px;">PASSWORD</label>
+            <input type="password" id="password" placeholder="Minimum 6 characters" autocomplete="current-password" required />
+          </div>
+
+          <div id="auth-error" style="display:none; padding:10px 12px; border-radius:12px; background:var(--danger-soft); color:var(--danger); font-size:0.84rem; font-weight:600;"></div>
+
+          <button type="submit" id="auth-submit" class="btn" style="margin-top:4px; padding:13px;">Enter YoruNote</button>
+        </form>
+      </section>
     </div>
+  </main>
 
-    <form id="auth-form" style="display:flex; flex-direction:column; gap:12px;">
-      <input type="text" id="user_handle" placeholder="User ID (e.g. sakura_soul)" required />
-      <input type="text" id="username" placeholder="Display Name (e.g. Hana)" style="display:none;" />
-      <input type="password" id="password" placeholder="Password (min 6 chars)" required />
-      <div id="auth-error" style="color:var(--danger); font-size:0.85rem; display:none;"></div>
-      <button type="submit" class="btn" style="margin-top:6px;">Enter Space ✨</button>
-    </form>
-  </div>
-
+  <script src="/static/js/app.js"></script>
   <script>
     let mode = "login";
     function switchAuth(newMode) {
       mode = newMode;
-      document.getElementById("username").style.display = mode === "signup" ? "block" : "none";
-      document.getElementById("tab-login").className = mode === "login" ? "btn" : "btn btn-ghost";
-      document.getElementById("tab-signup").className = mode === "signup" ? "btn" : "btn btn-ghost";
+      document.getElementById("name-field").style.display = mode === "signup" ? "block" : "none";
+      document.getElementById("tab-login").classList.toggle("active", mode === "login");
+      document.getElementById("tab-signup").classList.toggle("active", mode === "signup");
+      document.getElementById("auth-submit").textContent = mode === "login" ? "Enter YoruNote" : "Join YoruNote";
+      document.getElementById("password").autocomplete = mode === "login" ? "current-password" : "new-password";
       document.getElementById("auth-error").style.display = "none";
     }
 
     document.getElementById("auth-form").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const user_handle = document.getElementById("user_handle").value;
-      const username = document.getElementById("username").value;
-      const password = document.getElementById("password").value;
+      const btn = document.getElementById("auth-submit");
       const errBox = document.getElementById("auth-error");
+      const user_handle = document.getElementById("user_handle").value.trim();
+      const username = document.getElementById("username").value.trim();
+      const password = document.getElementById("password").value;
 
-      const endpoint = mode === "login" ? "/api/login" : "/api/signup";
-      const body = mode === "login" ? { user_handle, password } : { user_handle, username, password };
+      btn.disabled = true;
+      errBox.style.display = "none";
 
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body)
-      });
-
-      if (res.ok) {
-        window.location.href = "/feed";
-      } else {
+      try {
+        const endpoint = mode === "login" ? "/api/login" : "/api/signup";
+        const body = mode === "login" ? { user_handle, password } : { user_handle, username, password };
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
         const data = await res.json();
-        errBox.textContent = data.detail || "Something went wrong";
+        if (res.ok) {
+          if (data.theme) syncThemeMeta(data.theme);
+          window.location.href = "/feed";
+        } else {
+          errBox.textContent = data.detail || "Something went wrong. Please try again.";
+          errBox.style.display = "block";
+        }
+      } catch (_) {
+        errBox.textContent = "Could not connect to the server. Please try again.";
         errBox.style.display = "block";
+      } finally {
+        btn.disabled = false;
       }
     });
   </script>

@@ -1,6 +1,7 @@
-fastapi
-uvicorn
-jinja2
-python-multipart
-bcrypt
-pyjwt
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+jinja2>=3.1.4
+python-multipart>=0.0.9
+bcrypt>=4.1.0
+pyjwt>=2.8.0
+websockets>=12.0

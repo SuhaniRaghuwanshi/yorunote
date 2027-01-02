@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Saved Notes — YoruNote{% endblock %}
+
+{% block content %}
+<header class="page-header">
+  <div>
+    <h1 class="page-title">Saved Notes</h1>
+    <div class="page-subtitle">Your private keepsakes</div>
+  </div>
+</header>
+
+<div class="main-inner">
+  <div id="bookmark-posts"></div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  const CURRENT_USER_ID = Number(document.getElementById("page-user-meta").dataset.userId);
+  (async () => {
+    try {
+      const res = await apiFetch("/api/posts?tab=bookmarks&limit=50");
+      if (res.ok) {
+        renderPostList(await res.json(), "bookmark-posts", CURRENT_USER_ID);
+      }
+    } catch (_) {}
+  })();
+</script>
+{% endblock %}
