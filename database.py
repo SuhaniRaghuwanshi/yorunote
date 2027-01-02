@@ -1,10 +1,11 @@
+from contextlib import contextmanager
 import os
 import secrets
 import sqlite3
 import threading
 import warnings
 
-IS_VERCEL = bool(os.environ.get("VERCEL"))
+IS_VERCEL = os.environ.get("VERCEL", "").lower() in ("1", "true")
 
 _init_lock = threading.Lock()
 _initialized_target = None
@@ -80,11 +81,46 @@ class _CompatDB:
         cur = self._conn.execute(query, params)
         return int(cur.lastrowid)
 
+    def insert_ignore(self, table: str, columns: tuple, values: tuple):
+        cols = ", ".join(columns)
+        placeholders = ", ".join("?" for _ in columns)
+        if self.is_pg:
+            sql = f"INSERT INTO {table} ({cols}) VALUES ({placeholders}) ON CONFLICT DO NOTHING"
+        else:
+            sql = f"INSERT OR IGNORE INTO {table} ({cols}) VALUES ({placeholders})"
+        return self.execute(sql, values)
+
     def commit(self):
         self._conn.commit()
 
+    def rollback(self):
+        try:
+            self._conn.rollback()
+        except Exception:
+            pass
+
     def close(self):
         self._conn.close()
+
+
+def is_integrity_error(exc: Exception) -> bool:
+    if isinstance(exc, sqlite3.IntegrityError):
+        return True
+    cls_name = type(exc).__name__
+    module = type(exc).__module__ or ""
+    return "psycopg" in module and cls_name in ("IntegrityError", "UniqueViolation")
+
+
+@contextmanager
+def get_db_ctx():
+    db = get_db()
+    try:
+        yield db
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
 
 
 def get_db() -> _CompatDB:

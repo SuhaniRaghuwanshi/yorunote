@@ -179,7 +179,7 @@
       document.getElementById("explore-tags").innerHTML = tags.length
         ? tags
             .map(
-              (t) => `<button type="button" class="mood-pill" style="color:var(--sky); border-color:var(--sky-soft); background:var(--sky-soft);" onclick="quickSearch(${JSON.stringify(t.tag)})">${escapeHtml(t.tag)} · ${t.count}</button>`
+              (t) => `<button type="button" class="mood-pill" data-tag="${escapeHtml(t.tag)}" style="color:var(--sky); border-color:var(--sky-soft); background:var(--sky-soft);" onclick="quickSearch(this.dataset.tag)">${escapeHtml(t.tag)} · ${t.count}</button>`
             )
             .join("")
         : `<span style="color:var(--text-muted); font-size:0.84rem;">No trending tags yet.</span>`;

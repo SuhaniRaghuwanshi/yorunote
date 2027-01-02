@@ -146,6 +146,7 @@ async function toggleAppTheme(persistToServer = true) {
     try {
       await fetch("/api/settings/theme", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ theme: next }),
       });
@@ -519,7 +520,9 @@ async function loadRightSidebarWidgets() {
 // Refresh notification badge count subtly
 async function refreshUnreadBadge() {
   try {
-    const res = await fetch("/api/notifications/unread-count");
+    const res = await fetch("/api/notifications/unread-count", {
+      credentials: "same-origin",
+    });
     if (!res.ok) return;
     const data = await res.json();
     const count = Number(data.count || 0);

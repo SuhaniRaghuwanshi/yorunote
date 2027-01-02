@@ -34,7 +34,17 @@ from auth import (
     hash_password,
     verify_password,
 )
-from database import IS_VERCEL, ensure_initialized, get_db, init_db, is_initialized, ping_db, using_postgres
+from database import (
+    IS_VERCEL,
+    ensure_initialized,
+    get_db,
+    get_db_ctx,
+    init_db,
+    is_initialized,
+    is_integrity_error,
+    ping_db,
+    using_postgres,
+)
 
 # Validation constants
 HANDLE_PATTERN = re.compile(r"^[a-z0-9_.]{3,24}$")
@@ -263,24 +273,22 @@ def set_auth_cookie(response: Response, user_id: int, request: Request = None):
 def get_optional_user(request: Request):
     try:
         user_id = get_current_user_id(request)
-        db = get_db()
+    except HTTPException:
+        return None
+    with get_db_ctx() as db:
         user = db.execute(
             "SELECT id, user_handle, username, bio, avatar_url, theme FROM users WHERE id = ?",
             (user_id,),
         ).fetchone()
         if not user:
-            db.close()
             return None
-        user_dict = dict(user)
+        user_dict = serialize_row(user)
         unread = db.execute(
             "SELECT COUNT(*) FROM notifications WHERE user_id = ? AND is_read = 0",
             (user_id,),
         ).fetchone()[0]
-        db.close()
         user_dict["unread_notifications"] = unread
         return user_dict
-    except Exception:
-        return None
 
 
 def is_blocked_between(db, user_a: int, user_b: int) -> bool:
@@ -519,12 +527,11 @@ def post_detail_page(request: Request, post_id: int):
     if not user:
         return RedirectResponse(url="/auth", status_code=302)
 
-    db = get_db()
-    row = db.execute(
-        enrich_posts_sql("AND p.id = ?", "p.id DESC", 1),
-        (user["id"], user["id"], user["id"], user["id"], user["id"], post_id),
-    ).fetchone()
-    db.close()
+    with get_db_ctx() as db:
+        row = db.execute(
+            enrich_posts_sql("AND p.id = ?", "p.id DESC", 1),
+            (user["id"], user["id"], user["id"], user["id"], user["id"], post_id),
+        ).fetchone()
 
     if not row:
         return render_not_found(request, user, "This note is no longer available.")
@@ -543,43 +550,41 @@ def profile_page(request: Request, handle: str = None):
     if not current_user:
         return RedirectResponse(url="/auth", status_code=302)
 
-    db = get_db()
     target_handle = (handle or current_user["user_handle"]).strip().lower().lstrip("@")
-    target_user = db.execute(
-        "SELECT id, user_handle, username, bio, avatar_url, theme, created_at FROM users WHERE user_handle = ?",
-        (target_handle,),
-    ).fetchone()
-
-    if not target_user:
-        db.close()
-        return render_not_found(request, current_user, f"No soul found with @{target_handle}.")
-
-    target = dict(target_user)
-    is_blocked = is_blocked_between(db, current_user["id"], target["id"])
-    is_blocked_by_me = (
-        db.execute(
-            "SELECT 1 FROM blocks WHERE blocker_id = ? AND blocked_id = ?",
-            (current_user["id"], target["id"]),
+    with get_db_ctx() as db:
+        target_user = db.execute(
+            "SELECT id, user_handle, username, bio, avatar_url, theme, created_at FROM users WHERE user_handle = ?",
+            (target_handle,),
         ).fetchone()
-        is not None
-    )
-    is_following = (
-        db.execute(
-            "SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?",
-            (current_user["id"], target["id"]),
-        ).fetchone()
-        is not None
-    )
-    posts_count = db.execute(
-        "SELECT COUNT(*) FROM posts WHERE user_id = ?", (target["id"],)
-    ).fetchone()[0]
-    followers_count = db.execute(
-        "SELECT COUNT(*) FROM follows WHERE following_id = ?", (target["id"],)
-    ).fetchone()[0]
-    following_count = db.execute(
-        "SELECT COUNT(*) FROM follows WHERE follower_id = ?", (target["id"],)
-    ).fetchone()[0]
-    db.close()
+
+        if not target_user:
+            return render_not_found(request, current_user, f"No soul found with @{target_handle}.")
+
+        target = serialize_row(target_user)
+        is_blocked = is_blocked_between(db, current_user["id"], target["id"])
+        is_blocked_by_me = (
+            db.execute(
+                "SELECT 1 FROM blocks WHERE blocker_id = ? AND blocked_id = ?",
+                (current_user["id"], target["id"]),
+            ).fetchone()
+            is not None
+        )
+        is_following = (
+            db.execute(
+                "SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?",
+                (current_user["id"], target["id"]),
+            ).fetchone()
+            is not None
+        )
+        posts_count = db.execute(
+            "SELECT COUNT(*) FROM posts WHERE user_id = ?", (target["id"],)
+        ).fetchone()[0]
+        followers_count = db.execute(
+            "SELECT COUNT(*) FROM follows WHERE following_id = ?", (target["id"],)
+        ).fetchone()[0]
+        following_count = db.execute(
+            "SELECT COUNT(*) FROM follows WHERE follower_id = ?", (target["id"],)
+        ).fetchone()[0]
 
     return templates.TemplateResponse(
         request=request,
@@ -614,19 +619,22 @@ def signup(data: SignupData, request: Request, response: Response):
     if len(data.password) > 128:
         raise HTTPException(status_code=400, detail="Password is too long.")
 
-    db = get_db()
-    existing = db.execute("SELECT id FROM users WHERE user_handle = ?", (clean_handle,)).fetchone()
-    if existing:
-        db.close()
-        raise HTTPException(status_code=400, detail="This User ID is already taken.")
+    with get_db_ctx() as db:
+        existing = db.execute("SELECT id FROM users WHERE user_handle = ?", (clean_handle,)).fetchone()
+        if existing:
+            raise HTTPException(status_code=400, detail="This User ID is already taken.")
 
-    hashed = hash_password(data.password)
-    user_id = db.insert_returning_id(
-        "INSERT INTO users (user_handle, username, password_hash) VALUES (?, ?, ?)",
-        (clean_handle, clean_name, hashed),
-    )
-    db.commit()
-    db.close()
+        hashed = hash_password(data.password)
+        try:
+            user_id = db.insert_returning_id(
+                "INSERT INTO users (user_handle, username, password_hash) VALUES (?, ?, ?)",
+                (clean_handle, clean_name, hashed),
+            )
+            db.commit()
+        except Exception as exc:
+            if is_integrity_error(exc):
+                raise HTTPException(status_code=400, detail="This User ID is already taken.")
+            raise
 
     set_auth_cookie(response, user_id, request)
     return {"status": "success", "user_handle": clean_handle}
@@ -638,12 +646,11 @@ def login(data: LoginData, request: Request, response: Response):
     if not clean_handle or not data.password:
         raise HTTPException(status_code=400, detail="Please enter both your User ID and password.")
 
-    db = get_db()
-    user = db.execute(
-        "SELECT id, password_hash, theme FROM users WHERE user_handle = ?",
-        (clean_handle,),
-    ).fetchone()
-    db.close()
+    with get_db_ctx() as db:
+        user = db.execute(
+            "SELECT id, password_hash, theme FROM users WHERE user_handle = ?",
+            (clean_handle,),
+        ).fetchone()
 
     if not user or not verify_password(data.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid User ID or password.")
@@ -672,19 +679,18 @@ def create_post(data: PostData, user_id: int = Depends(get_current_user_id)):
     if mood not in ALLOWED_MOODS:
         mood = ""
 
-    db = get_db()
-    post_id = db.insert_returning_id(
-        "INSERT INTO posts (user_id, content, mood) VALUES (?, ?, ?)",
-        (user_id, text, mood),
-    )
-    notify_mentions(db, text, user_id, post_id)
-    db.commit()
+    with get_db_ctx() as db:
+        post_id = db.insert_returning_id(
+            "INSERT INTO posts (user_id, content, mood) VALUES (?, ?, ?)",
+            (user_id, text, mood),
+        )
+        notify_mentions(db, text, user_id, post_id)
+        db.commit()
 
-    row = db.execute(
-        enrich_posts_sql("AND p.id = ?", "p.id DESC", 1),
-        (user_id, user_id, user_id, user_id, user_id, post_id),
-    ).fetchone()
-    db.close()
+        row = db.execute(
+            enrich_posts_sql("AND p.id = ?", "p.id DESC", 1),
+            (user_id, user_id, user_id, user_id, user_id, post_id),
+        ).fetchone()
     return {"status": "posted", "post": format_post_row(row)}
 
 
@@ -699,63 +705,59 @@ def get_posts(
     user_id: int = Depends(get_current_user_id),
 ):
     limit = max(1, min(limit, 50))
-    db = get_db()
-    clauses = []
-    params: list = [user_id, user_id, user_id, user_id, user_id]
+    with get_db_ctx() as db:
+        clauses = []
+        params: list = [user_id, user_id, user_id, user_id, user_id]
 
-    if before_id:
-        clauses.append("p.id < ?")
-        params.append(before_id)
+        if before_id:
+            clauses.append("p.id < ?")
+            params.append(before_id)
 
-    if filter_handle:
-        clauses.append("u.user_handle = ?")
-        params.append(filter_handle.strip().lower().lstrip("@"))
+        if filter_handle and tab != "liked":
+            clauses.append("u.user_handle = ?")
+            params.append(filter_handle.strip().lower().lstrip("@"))
 
-    if tab == "following":
-        clauses.append(
-            "(p.user_id = ? OR p.user_id IN (SELECT following_id FROM follows WHERE follower_id = ?))"
-        )
-        params.extend([user_id, user_id])
-    elif tab == "bookmarks":
-        clauses.append("EXISTS(SELECT 1 FROM bookmarks WHERE post_id = p.id AND user_id = ?)")
-        params.append(user_id)
-    elif tab == "liked" and filter_handle:
-        clauses = [c for c in clauses if c != "u.user_handle = ?"]
-        params.pop()  # remove filter_handle param
-        target = db.execute(
-            "SELECT id FROM users WHERE user_handle = ?",
-            (filter_handle.strip().lower().lstrip("@"),),
-        ).fetchone()
-        if not target:
-            db.close()
-            return []
-        clauses.append("EXISTS(SELECT 1 FROM likes WHERE post_id = p.id AND user_id = ?)")
-        params.append(target["id"])
-
-    if search:
-        raw_q = search.strip()
-        if raw_q.startswith("#") and len(raw_q) > 1:
-            # Exact hashtag matching happens safely in Python below to prevent #art matching #artist
-            tag_target = raw_q.lower()
-            esc = escape_like(tag_target)
-            clauses.append("LOWER(p.content) LIKE ? ESCAPE '\\'")
-            params.append(f"%{esc}%")
-        elif raw_q.startswith("@") and len(raw_q) > 1:
-            esc = escape_like(raw_q[1:].lower())
-            clauses.append("(LOWER(u.user_handle) LIKE ? ESCAPE '\\' OR LOWER(p.content) LIKE ? ESCAPE '\\')")
-            params.extend([f"%{esc}%", f"%@{esc}%"])
-        else:
-            esc = escape_like(raw_q.lower())
+        if tab == "following":
             clauses.append(
-                "(LOWER(p.content) LIKE ? ESCAPE '\\' OR LOWER(u.user_handle) LIKE ? ESCAPE '\\' OR LOWER(u.username) LIKE ? ESCAPE '\\')"
+                "(p.user_id = ? OR p.user_id IN (SELECT following_id FROM follows WHERE follower_id = ?))"
             )
-            params.extend([f"%{esc}%", f"%{esc}%", f"%{esc}%"])
+            params.extend([user_id, user_id])
+        elif tab == "bookmarks":
+            clauses.append("EXISTS(SELECT 1 FROM bookmarks WHERE post_id = p.id AND user_id = ?)")
+            params.append(user_id)
+        elif tab == "liked" and filter_handle:
+            target = db.execute(
+                "SELECT id FROM users WHERE user_handle = ?",
+                (filter_handle.strip().lower().lstrip("@"),),
+            ).fetchone()
+            if not target:
+                return []
+            clauses.append("EXISTS(SELECT 1 FROM likes WHERE post_id = p.id AND user_id = ?)")
+            params.append(target["id"])
 
-    extra_where = ("AND " + " AND ".join(clauses)) if clauses else ""
-    order_by = "viral_score DESC, p.id DESC" if trending else "p.id DESC"
-    sql = enrich_posts_sql(extra_where, order_by, limit)
-    rows = [format_post_row(r) for r in db.execute(sql, params).fetchall()]
-    db.close()
+        if search:
+            raw_q = search.strip()
+            if raw_q.startswith("#") and len(raw_q) > 1:
+                # Exact hashtag matching happens safely in Python below to prevent #art matching #artist
+                tag_target = raw_q.lower()
+                esc = escape_like(tag_target)
+                clauses.append("LOWER(p.content) LIKE ? ESCAPE '\\'")
+                params.append(f"%{esc}%")
+            elif raw_q.startswith("@") and len(raw_q) > 1:
+                esc = escape_like(raw_q[1:].lower())
+                clauses.append("(LOWER(u.user_handle) LIKE ? ESCAPE '\\' OR LOWER(p.content) LIKE ? ESCAPE '\\')")
+                params.extend([f"%{esc}%", f"%@{esc}%"])
+            else:
+                esc = escape_like(raw_q.lower())
+                clauses.append(
+                    "(LOWER(p.content) LIKE ? ESCAPE '\\' OR LOWER(u.user_handle) LIKE ? ESCAPE '\\' OR LOWER(u.username) LIKE ? ESCAPE '\\')"
+                )
+                params.extend([f"%{esc}%", f"%{esc}%", f"%{esc}%"])
+
+        extra_where = ("AND " + " AND ".join(clauses)) if clauses else ""
+        order_by = "viral_score DESC, p.id DESC" if trending else "p.id DESC"
+        sql = enrich_posts_sql(extra_where, order_by, limit)
+        rows = [format_post_row(r) for r in db.execute(sql, params).fetchall()]
 
     # Exact word-boundary filter for #hashtag queries
     if search and search.strip().startswith("#") and len(search.strip()) > 1:
@@ -767,128 +769,113 @@ def get_posts(
 
 @app.delete("/api/posts/{post_id}")
 def delete_post(post_id: int, user_id: int = Depends(get_current_user_id)):
-    db = get_db()
-    post = db.execute("SELECT user_id FROM posts WHERE id = ?", (post_id,)).fetchone()
-    if not post:
-        db.close()
-        raise HTTPException(status_code=404, detail="Note not found.")
-    if post["user_id"] != user_id:
-        db.close()
-        raise HTTPException(status_code=403, detail="You can only delete your own notes.")
+    with get_db_ctx() as db:
+        post = db.execute("SELECT user_id FROM posts WHERE id = ?", (post_id,)).fetchone()
+        if not post:
+            raise HTTPException(status_code=404, detail="Note not found.")
+        if post["user_id"] != user_id:
+            raise HTTPException(status_code=403, detail="You can only delete your own notes.")
 
-    db.execute("DELETE FROM posts WHERE id = ?", (post_id,))
-    db.commit()
-    db.close()
+        db.execute("DELETE FROM posts WHERE id = ?", (post_id,))
+        db.commit()
     return {"status": "deleted"}
 
 
 @app.post("/api/posts/{post_id}/like")
 def toggle_like(post_id: int, user_id: int = Depends(get_current_user_id)):
-    db = get_db()
-    post = db.execute("SELECT user_id FROM posts WHERE id = ?", (post_id,)).fetchone()
-    if not post:
-        db.close()
-        raise HTTPException(status_code=404, detail="Note not found.")
-    if is_blocked_between(db, user_id, post["user_id"]):
-        db.close()
-        raise HTTPException(status_code=403, detail="Action unavailable.")
+    with get_db_ctx() as db:
+        post = db.execute("SELECT user_id FROM posts WHERE id = ?", (post_id,)).fetchone()
+        if not post:
+            raise HTTPException(status_code=404, detail="Note not found.")
+        if is_blocked_between(db, user_id, post["user_id"]):
+            raise HTTPException(status_code=403, detail="Action unavailable.")
 
-    existing = db.execute(
-        "SELECT 1 FROM likes WHERE user_id = ? AND post_id = ?", (user_id, post_id)
-    ).fetchone()
-    if existing:
-        db.execute("DELETE FROM likes WHERE user_id = ? AND post_id = ?", (user_id, post_id))
-        liked = False
-    else:
-        db.execute("INSERT INTO likes (user_id, post_id) VALUES (?, ?)", (user_id, post_id))
-        create_notification(db, post["user_id"], user_id, "like", post_id, "liked your note")
-        liked = True
-    db.commit()
-    count = db.execute("SELECT COUNT(*) FROM likes WHERE post_id = ?", (post_id,)).fetchone()[0]
-    db.close()
+        existing = db.execute(
+            "SELECT 1 FROM likes WHERE user_id = ? AND post_id = ?", (user_id, post_id)
+        ).fetchone()
+        if existing:
+            db.execute("DELETE FROM likes WHERE user_id = ? AND post_id = ?", (user_id, post_id))
+            liked = False
+        else:
+            db.insert_ignore("likes", ("user_id", "post_id"), (user_id, post_id))
+            create_notification(db, post["user_id"], user_id, "like", post_id, "liked your note")
+            liked = True
+        db.commit()
+        count = db.execute("SELECT COUNT(*) FROM likes WHERE post_id = ?", (post_id,)).fetchone()[0]
     return {"liked": liked, "like_count": count}
 
 
 @app.post("/api/posts/{post_id}/repost")
 def toggle_repost(post_id: int, user_id: int = Depends(get_current_user_id)):
-    db = get_db()
-    post = db.execute("SELECT user_id FROM posts WHERE id = ?", (post_id,)).fetchone()
-    if not post:
-        db.close()
-        raise HTTPException(status_code=404, detail="Note not found.")
-    if is_blocked_between(db, user_id, post["user_id"]):
-        db.close()
-        raise HTTPException(status_code=403, detail="Action unavailable.")
+    with get_db_ctx() as db:
+        post = db.execute("SELECT user_id FROM posts WHERE id = ?", (post_id,)).fetchone()
+        if not post:
+            raise HTTPException(status_code=404, detail="Note not found.")
+        if is_blocked_between(db, user_id, post["user_id"]):
+            raise HTTPException(status_code=403, detail="Action unavailable.")
 
-    existing = db.execute(
-        "SELECT 1 FROM reposts WHERE user_id = ? AND post_id = ?", (user_id, post_id)
-    ).fetchone()
-    if existing:
-        db.execute("DELETE FROM reposts WHERE user_id = ? AND post_id = ?", (user_id, post_id))
-        reposted = False
-    else:
-        db.execute("INSERT INTO reposts (user_id, post_id) VALUES (?, ?)", (user_id, post_id))
-        create_notification(db, post["user_id"], user_id, "repost", post_id, "echoed your note")
-        reposted = True
-    db.commit()
-    count = db.execute("SELECT COUNT(*) FROM reposts WHERE post_id = ?", (post_id,)).fetchone()[0]
-    db.close()
+        existing = db.execute(
+            "SELECT 1 FROM reposts WHERE user_id = ? AND post_id = ?", (user_id, post_id)
+        ).fetchone()
+        if existing:
+            db.execute("DELETE FROM reposts WHERE user_id = ? AND post_id = ?", (user_id, post_id))
+            reposted = False
+        else:
+            db.insert_ignore("reposts", ("user_id", "post_id"), (user_id, post_id))
+            create_notification(db, post["user_id"], user_id, "repost", post_id, "echoed your note")
+            reposted = True
+        db.commit()
+        count = db.execute("SELECT COUNT(*) FROM reposts WHERE post_id = ?", (post_id,)).fetchone()[0]
     return {"reposted": reposted, "repost_count": count}
 
 
 @app.post("/api/posts/{post_id}/bookmark")
 def toggle_bookmark(post_id: int, user_id: int = Depends(get_current_user_id)):
-    db = get_db()
-    post = db.execute("SELECT user_id FROM posts WHERE id = ?", (post_id,)).fetchone()
-    if not post:
-        db.close()
-        raise HTTPException(status_code=404, detail="Note not found.")
-    if is_blocked_between(db, user_id, post["user_id"]):
-        db.close()
-        raise HTTPException(status_code=403, detail="Action unavailable.")
+    with get_db_ctx() as db:
+        post = db.execute("SELECT user_id FROM posts WHERE id = ?", (post_id,)).fetchone()
+        if not post:
+            raise HTTPException(status_code=404, detail="Note not found.")
+        if is_blocked_between(db, user_id, post["user_id"]):
+            raise HTTPException(status_code=403, detail="Action unavailable.")
 
-    existing = db.execute(
-        "SELECT 1 FROM bookmarks WHERE user_id = ? AND post_id = ?", (user_id, post_id)
-    ).fetchone()
-    if existing:
-        db.execute("DELETE FROM bookmarks WHERE user_id = ? AND post_id = ?", (user_id, post_id))
-        bookmarked = False
-    else:
-        db.execute("INSERT INTO bookmarks (user_id, post_id) VALUES (?, ?)", (user_id, post_id))
-        bookmarked = True
-    db.commit()
-    db.close()
+        existing = db.execute(
+            "SELECT 1 FROM bookmarks WHERE user_id = ? AND post_id = ?", (user_id, post_id)
+        ).fetchone()
+        if existing:
+            db.execute("DELETE FROM bookmarks WHERE user_id = ? AND post_id = ?", (user_id, post_id))
+            bookmarked = False
+        else:
+            db.insert_ignore("bookmarks", ("user_id", "post_id"), (user_id, post_id))
+            bookmarked = True
+        db.commit()
     return {"bookmarked": bookmarked}
 
 
 @app.get("/api/posts/{post_id}/comments")
 def get_comments(post_id: int, user_id: int = Depends(get_current_user_id)):
-    db = get_db()
-    post = db.execute("SELECT user_id FROM posts WHERE id = ?", (post_id,)).fetchone()
-    if not post:
-        db.close()
-        raise HTTPException(status_code=404, detail="Note not found.")
-    if is_blocked_between(db, user_id, post["user_id"]):
-        db.close()
-        raise HTTPException(status_code=403, detail="Replies are unavailable.")
+    with get_db_ctx() as db:
+        post = db.execute("SELECT user_id FROM posts WHERE id = ?", (post_id,)).fetchone()
+        if not post:
+            raise HTTPException(status_code=404, detail="Note not found.")
+        if is_blocked_between(db, user_id, post["user_id"]):
+            raise HTTPException(status_code=403, detail="Replies are unavailable.")
 
-    comments = db.execute(
-        """
-        SELECT c.id, c.user_id, c.content, c.created_at,
-               u.user_handle, u.username, u.avatar_url
-        FROM comments c
-        JOIN users u ON c.user_id = u.id
-        WHERE c.post_id = ?
-          AND c.user_id NOT IN (
-              SELECT blocked_id FROM blocks WHERE blocker_id = ?
-              UNION
-              SELECT blocker_id FROM blocks WHERE blocked_id = ?
-          )
-        ORDER BY c.id ASC
-        """,
-        (post_id, user_id, user_id),
-    ).fetchall()
-    db.close()
+        comments = db.execute(
+            """
+            SELECT c.id, c.user_id, c.content, c.created_at,
+                   u.user_handle, u.username, u.avatar_url
+            FROM comments c
+            JOIN users u ON c.user_id = u.id
+            WHERE c.post_id = ?
+              AND c.user_id NOT IN (
+                  SELECT blocked_id FROM blocks WHERE blocker_id = ?
+                  UNION
+                  SELECT blocker_id FROM blocks WHERE blocked_id = ?
+              )
+            ORDER BY c.id ASC
+            """,
+            (post_id, user_id, user_id),
+        ).fetchall()
 
     result = []
     for c in comments:
@@ -907,45 +894,39 @@ def add_comment(post_id: int, data: CommentData, user_id: int = Depends(get_curr
     if len(text) > MAX_COMMENT_LEN:
         raise HTTPException(status_code=400, detail=f"Replies can be up to {MAX_COMMENT_LEN} characters.")
 
-    db = get_db()
-    post = db.execute("SELECT user_id FROM posts WHERE id = ?", (post_id,)).fetchone()
-    if not post:
-        db.close()
-        raise HTTPException(status_code=404, detail="Note not found.")
-    if is_blocked_between(db, user_id, post["user_id"]):
-        db.close()
-        raise HTTPException(status_code=403, detail="You cannot reply to this note.")
+    with get_db_ctx() as db:
+        post = db.execute("SELECT user_id FROM posts WHERE id = ?", (post_id,)).fetchone()
+        if not post:
+            raise HTTPException(status_code=404, detail="Note not found.")
+        if is_blocked_between(db, user_id, post["user_id"]):
+            raise HTTPException(status_code=403, detail="You cannot reply to this note.")
 
-    db.execute("INSERT INTO comments (post_id, user_id, content) VALUES (?, ?, ?)", (post_id, user_id, text))
-    create_notification(db, post["user_id"], user_id, "reply", post_id, text[:90])
-    notify_mentions(db, text, user_id, post_id)
-    db.commit()
-    db.close()
+        db.execute("INSERT INTO comments (post_id, user_id, content) VALUES (?, ?, ?)", (post_id, user_id, text))
+        create_notification(db, post["user_id"], user_id, "reply", post_id, text[:90])
+        notify_mentions(db, text, user_id, post_id)
+        db.commit()
     return {"status": "commented"}
 
 
 @app.delete("/api/comments/{comment_id}")
 def delete_comment(comment_id: int, user_id: int = Depends(get_current_user_id)):
-    db = get_db()
-    record = db.execute(
-        """
-        SELECT c.user_id AS comment_owner, p.user_id AS post_owner
-        FROM comments c
-        JOIN posts p ON c.post_id = p.id
-        WHERE c.id = ?
-        """,
-        (comment_id,),
-    ).fetchone()
-    if not record:
-        db.close()
-        raise HTTPException(status_code=404, detail="Reply not found.")
-    if user_id not in (record["comment_owner"], record["post_owner"]):
-        db.close()
-        raise HTTPException(status_code=403, detail="Not authorized to delete this reply.")
+    with get_db_ctx() as db:
+        record = db.execute(
+            """
+            SELECT c.user_id AS comment_owner, p.user_id AS post_owner
+            FROM comments c
+            JOIN posts p ON c.post_id = p.id
+            WHERE c.id = ?
+            """,
+            (comment_id,),
+        ).fetchone()
+        if not record:
+            raise HTTPException(status_code=404, detail="Reply not found.")
+        if user_id not in (record["comment_owner"], record["post_owner"]):
+            raise HTTPException(status_code=403, detail="Not authorized to delete this reply.")
 
-    db.execute("DELETE FROM comments WHERE id = ?", (comment_id,))
-    db.commit()
-    db.close()
+        db.execute("DELETE FROM comments WHERE id = ?", (comment_id,))
+        db.commit()
     return {"status": "deleted"}
 
 
@@ -956,64 +937,57 @@ def delete_comment(comment_id: int, user_id: int = Depends(get_current_user_id))
 def toggle_follow(target_id: int, user_id: int = Depends(get_current_user_id)):
     if target_id == user_id:
         raise HTTPException(status_code=400, detail="You cannot follow yourself.")
-    db = get_db()
-    target = db.execute("SELECT id FROM users WHERE id = ?", (target_id,)).fetchone()
-    if not target:
-        db.close()
-        raise HTTPException(status_code=404, detail="User not found.")
-    if is_blocked_between(db, user_id, target_id):
-        db.close()
-        raise HTTPException(status_code=403, detail="Follow unavailable because of a block.")
+    with get_db_ctx() as db:
+        target = db.execute("SELECT id FROM users WHERE id = ?", (target_id,)).fetchone()
+        if not target:
+            raise HTTPException(status_code=404, detail="User not found.")
+        if is_blocked_between(db, user_id, target_id):
+            raise HTTPException(status_code=403, detail="Follow unavailable because of a block.")
 
-    existing = db.execute(
-        "SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?",
-        (user_id, target_id),
-    ).fetchone()
-    if existing:
-        db.execute(
-            "DELETE FROM follows WHERE follower_id = ? AND following_id = ?",
+        existing = db.execute(
+            "SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?",
             (user_id, target_id),
-        )
-        following = False
-    else:
-        db.execute(
-            "INSERT INTO follows (follower_id, following_id) VALUES (?, ?)",
-            (user_id, target_id),
-        )
-        create_notification(db, target_id, user_id, "follow", None, "started following you")
-        following = True
-    db.commit()
-    followers_count = db.execute(
-        "SELECT COUNT(*) FROM follows WHERE following_id = ?", (target_id,)
-    ).fetchone()[0]
-    db.close()
+        ).fetchone()
+        if existing:
+            db.execute(
+                "DELETE FROM follows WHERE follower_id = ? AND following_id = ?",
+                (user_id, target_id),
+            )
+            following = False
+        else:
+            db.insert_ignore("follows", ("follower_id", "following_id"), (user_id, target_id))
+            create_notification(db, target_id, user_id, "follow", None, "started following you")
+            following = True
+        db.commit()
+        followers_count = db.execute(
+            "SELECT COUNT(*) FROM follows WHERE following_id = ?", (target_id,)
+        ).fetchone()[0]
     return {"following": following, "followers_count": followers_count}
 
 
 @app.get("/api/users/suggested")
 def suggested_users(user_id: int = Depends(get_current_user_id)):
-    db = get_db()
-    rows = db.execute(
-        """
-        SELECT u.id, u.user_handle, u.username, u.avatar_url, u.bio,
-               (SELECT COUNT(*) FROM follows WHERE following_id = u.id) AS followers_count,
-               EXISTS(SELECT 1 FROM follows WHERE follower_id = ? AND following_id = u.id) AS is_following
-        FROM users u
-        WHERE u.id != ?
-          AND u.id NOT IN (
-              SELECT blocked_id FROM blocks WHERE blocker_id = ?
-              UNION
-              SELECT blocker_id FROM blocks WHERE blocked_id = ?
-          )
-          AND u.id NOT IN (
-              SELECT following_id FROM follows WHERE follower_id = ?
-          )
-        ORDER BY followers_count DESC, u.id DESC
-        LIMIT 5
-        """,
-        (user_id, user_id, user_id, user_id, user_id),
-    ).fetchall()
-    db.close()
+    with get_db_ctx() as db:
+        rows = db.execute(
+            """
+            SELECT u.id, u.user_handle, u.username, u.avatar_url, u.bio,
+                   (SELECT COUNT(*) FROM follows WHERE following_id = u.id) AS followers_count,
+                   EXISTS(SELECT 1 FROM follows WHERE follower_id = ? AND following_id = u.id) AS is_following
+            FROM users u
+            WHERE u.id != ?
+              AND u.id NOT IN (
+                  SELECT blocked_id FROM blocks WHERE blocker_id = ?
+                  UNION
+                  SELECT blocker_id FROM blocks WHERE blocked_id = ?
+              )
+              AND u.id NOT IN (
+                  SELECT following_id FROM follows WHERE follower_id = ?
+              )
+            ORDER BY followers_count DESC, u.id DESC
+            LIMIT 5
+            """,
+            (user_id, user_id, user_id, user_id, user_id),
+        ).fetchall()
     return [serialize_row(r) for r in rows]
 
 
@@ -1023,42 +997,40 @@ def search_users(q: str, user_id: int = Depends(get_current_user_id)):
     if not clean_q:
         return []
     esc = escape_like(clean_q)
-    db = get_db()
-    users = db.execute(
-        """
-        SELECT u.id, u.user_handle, u.username, u.avatar_url, u.bio,
-               EXISTS(SELECT 1 FROM follows WHERE follower_id = ? AND following_id = u.id) AS is_following
-        FROM users u
-        WHERE (LOWER(u.user_handle) LIKE ? ESCAPE '\\' OR LOWER(u.username) LIKE ? ESCAPE '\\')
-          AND u.id NOT IN (
-              SELECT blocked_id FROM blocks WHERE blocker_id = ?
-              UNION
-              SELECT blocker_id FROM blocks WHERE blocked_id = ?
-          )
-        LIMIT 15
-        """,
-        (user_id, f"%{esc}%", f"%{esc}%", user_id, user_id),
-    ).fetchall()
-    db.close()
-    return [dict(u) for u in users]
+    with get_db_ctx() as db:
+        users = db.execute(
+            """
+            SELECT u.id, u.user_handle, u.username, u.avatar_url, u.bio,
+                   EXISTS(SELECT 1 FROM follows WHERE follower_id = ? AND following_id = u.id) AS is_following
+            FROM users u
+            WHERE (LOWER(u.user_handle) LIKE ? ESCAPE '\\' OR LOWER(u.username) LIKE ? ESCAPE '\\')
+              AND u.id NOT IN (
+                  SELECT blocked_id FROM blocks WHERE blocker_id = ?
+                  UNION
+                  SELECT blocker_id FROM blocks WHERE blocked_id = ?
+              )
+            LIMIT 15
+            """,
+            (user_id, f"%{esc}%", f"%{esc}%", user_id, user_id),
+        ).fetchall()
+    return [serialize_row(u) for u in users]
 
 
 @app.get("/api/trending/hashtags")
 def trending_hashtags(user_id: int = Depends(get_current_user_id)):
-    db = get_db()
-    posts = db.execute(
-        """
-        SELECT content FROM posts
-        WHERE user_id NOT IN (
-            SELECT blocked_id FROM blocks WHERE blocker_id = ?
-            UNION
-            SELECT blocker_id FROM blocks WHERE blocked_id = ?
-        )
-        ORDER BY id DESC LIMIT 400
-        """,
-        (user_id, user_id),
-    ).fetchall()
-    db.close()
+    with get_db_ctx() as db:
+        posts = db.execute(
+            """
+            SELECT content FROM posts
+            WHERE user_id NOT IN (
+                SELECT blocked_id FROM blocks WHERE blocker_id = ?
+                UNION
+                SELECT blocker_id FROM blocks WHERE blocked_id = ?
+            )
+            ORDER BY id DESC LIMIT 400
+            """,
+            (user_id, user_id),
+        ).fetchall()
 
     tag_counts: Dict[str, int] = {}
     for row in posts:
@@ -1074,45 +1046,42 @@ def trending_hashtags(user_id: int = Depends(get_current_user_id)):
 # ==========================================
 @app.get("/api/notifications")
 def get_notifications(user_id: int = Depends(get_current_user_id)):
-    db = get_db()
-    rows = db.execute(
-        """
-        SELECT n.id, n.type, n.post_id, n.message, n.is_read, n.created_at,
-               u.user_handle, u.username, u.avatar_url
-        FROM notifications n
-        JOIN users u ON n.actor_id = u.id
-        WHERE n.user_id = ?
-          AND n.actor_id NOT IN (
-              SELECT blocked_id FROM blocks WHERE blocker_id = ?
-              UNION
-              SELECT blocker_id FROM blocks WHERE blocked_id = ?
-          )
-        ORDER BY n.id DESC
-        LIMIT 50
-        """,
-        (user_id, user_id, user_id),
-    ).fetchall()
-    db.close()
+    with get_db_ctx() as db:
+        rows = db.execute(
+            """
+            SELECT n.id, n.type, n.post_id, n.message, n.is_read, n.created_at,
+                   u.user_handle, u.username, u.avatar_url
+            FROM notifications n
+            JOIN users u ON n.actor_id = u.id
+            WHERE n.user_id = ?
+              AND n.actor_id NOT IN (
+                  SELECT blocked_id FROM blocks WHERE blocker_id = ?
+                  UNION
+                  SELECT blocker_id FROM blocks WHERE blocked_id = ?
+              )
+            ORDER BY n.id DESC
+            LIMIT 50
+            """,
+            (user_id, user_id, user_id),
+        ).fetchall()
     return [serialize_row(r) for r in rows]
 
 
 @app.post("/api/notifications/read-all")
 def mark_notifications_read(user_id: int = Depends(get_current_user_id)):
-    db = get_db()
-    db.execute("UPDATE notifications SET is_read = 1 WHERE user_id = ?", (user_id,))
-    db.commit()
-    db.close()
+    with get_db_ctx() as db:
+        db.execute("UPDATE notifications SET is_read = 1 WHERE user_id = ?", (user_id,))
+        db.commit()
     return {"status": "ok"}
 
 
 @app.get("/api/notifications/unread-count")
 def notifications_unread_count(user_id: int = Depends(get_current_user_id)):
-    db = get_db()
-    count = db.execute(
-        "SELECT COUNT(*) FROM notifications WHERE user_id = ? AND is_read = 0",
-        (user_id,),
-    ).fetchone()[0]
-    db.close()
+    with get_db_ctx() as db:
+        count = db.execute(
+            "SELECT COUNT(*) FROM notifications WHERE user_id = ? AND is_read = 0",
+            (user_id,),
+        ).fetchone()[0]
     return {"count": count}
 
 
@@ -1125,47 +1094,46 @@ def list_chat_rooms(user_id: int = Depends(get_current_user_id)):
     for r in PUBLIC_ROOMS.values():
         rooms.append({**r, "online_count": len(chat_manager.online_users(r["key"]))})
 
-    db = get_db()
-    dm_rows = db.execute(
-        """
-        SELECT room_key, MAX(id) AS last_id
-        FROM chat_messages
-        WHERE room_key LIKE ?
-          AND (sender_id = ? OR recipient_id = ?)
-        GROUP BY room_key
-        ORDER BY last_id DESC
-        LIMIT 30
-        """,
-        ("dm:%", user_id, user_id),
-    ).fetchall()
-
     dms = []
-    for dr in dm_rows:
-        m = re.match(r"^dm:(\d+)_(\d+)$", dr["room_key"])
-        if not m:
-            continue
-        other_id = int(m.group(2)) if int(m.group(1)) == user_id else int(m.group(1))
-        if is_blocked_between(db, user_id, other_id):
-            continue
-        other = db.execute(
-            "SELECT id, user_handle, username, avatar_url FROM users WHERE id = ?",
-            (other_id,),
-        ).fetchone()
-        last_msg = db.execute(
-            "SELECT content, created_at, sender_id FROM chat_messages WHERE id = ?",
-            (dr["last_id"],),
-        ).fetchone()
-        if other and last_msg:
-            dms.append(
-                {
-                    "room_key": dr["room_key"],
-                    "user": dict(other),
-                    "last_message": last_msg["content"],
-                    "last_at": serialize_row(last_msg)["created_at"],
-                    "online": other["user_handle"] in chat_manager.online_users(dr["room_key"]),
-                }
-            )
-    db.close()
+    with get_db_ctx() as db:
+        dm_rows = db.execute(
+            """
+            SELECT room_key, MAX(id) AS last_id
+            FROM chat_messages
+            WHERE room_key LIKE ?
+              AND (sender_id = ? OR recipient_id = ?)
+            GROUP BY room_key
+            ORDER BY last_id DESC
+            LIMIT 30
+            """,
+            ("dm:%", user_id, user_id),
+        ).fetchall()
+
+        for dr in dm_rows:
+            m = re.match(r"^dm:(\d+)_(\d+)$", dr["room_key"])
+            if not m:
+                continue
+            other_id = int(m.group(2)) if int(m.group(1)) == user_id else int(m.group(1))
+            if is_blocked_between(db, user_id, other_id):
+                continue
+            other = db.execute(
+                "SELECT id, user_handle, username, avatar_url FROM users WHERE id = ?",
+                (other_id,),
+            ).fetchone()
+            last_msg = db.execute(
+                "SELECT content, created_at, sender_id FROM chat_messages WHERE id = ?",
+                (dr["last_id"],),
+            ).fetchone()
+            if other and last_msg:
+                dms.append(
+                    {
+                        "room_key": dr["room_key"],
+                        "user": serialize_row(other),
+                        "last_message": last_msg["content"],
+                        "last_at": serialize_row(last_msg)["created_at"],
+                        "online": other["user_handle"] in chat_manager.online_users(dr["room_key"]),
+                    }
+                )
     return {"rooms": rooms, "dms": dms}
 
 
@@ -1175,49 +1143,48 @@ def get_chat_messages(
     after_id: int = 0,
     user_id: int = Depends(get_current_user_id),
 ):
-    db = get_db()
-    parse_and_authorize_room(db, room_key, user_id)
+    with get_db_ctx() as db:
+        parse_and_authorize_room(db, room_key, user_id)
 
-    if after_id > 0:
-        rows = db.execute(
-            """
-            SELECT m.id, m.room_key, m.sender_id, m.content, m.created_at,
-                   u.user_handle, u.username, u.avatar_url
-            FROM chat_messages m
-            JOIN users u ON m.sender_id = u.id
-            WHERE m.room_key = ? AND m.id > ?
-              AND m.sender_id NOT IN (
-                  SELECT blocked_id FROM blocks WHERE blocker_id = ?
-                  UNION
-                  SELECT blocker_id FROM blocks WHERE blocked_id = ?
-              )
-            ORDER BY m.id ASC
-            LIMIT 80
-            """,
-            (room_key, after_id, user_id, user_id),
-        ).fetchall()
-    else:
-        rows = db.execute(
-            """
-            SELECT * FROM (
+        if after_id > 0:
+            rows = db.execute(
+                """
                 SELECT m.id, m.room_key, m.sender_id, m.content, m.created_at,
                        u.user_handle, u.username, u.avatar_url
                 FROM chat_messages m
                 JOIN users u ON m.sender_id = u.id
-                WHERE m.room_key = ?
+                WHERE m.room_key = ? AND m.id > ?
                   AND m.sender_id NOT IN (
                       SELECT blocked_id FROM blocks WHERE blocker_id = ?
                       UNION
                       SELECT blocker_id FROM blocks WHERE blocked_id = ?
                   )
-                ORDER BY m.id DESC
+                ORDER BY m.id ASC
                 LIMIT 80
-            ) sub
-            ORDER BY sub.id ASC
-            """,
-            (room_key, user_id, user_id),
-        ).fetchall()
-    db.close()
+                """,
+                (room_key, after_id, user_id, user_id),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                """
+                SELECT * FROM (
+                    SELECT m.id, m.room_key, m.sender_id, m.content, m.created_at,
+                           u.user_handle, u.username, u.avatar_url
+                    FROM chat_messages m
+                    JOIN users u ON m.sender_id = u.id
+                    WHERE m.room_key = ?
+                      AND m.sender_id NOT IN (
+                          SELECT blocked_id FROM blocks WHERE blocker_id = ?
+                          UNION
+                          SELECT blocker_id FROM blocks WHERE blocked_id = ?
+                      )
+                    ORDER BY m.id DESC
+                    LIMIT 80
+                ) sub
+                ORDER BY sub.id ASC
+                """,
+                (room_key, user_id, user_id),
+            ).fetchall()
     return {
         "messages": [serialize_row(r) for r in rows],
         "online_handles": chat_manager.online_users(room_key),
@@ -1236,26 +1203,25 @@ async def send_chat_message_http(
     if len(text) > MAX_CHAT_LEN:
         raise HTTPException(status_code=400, detail=f"Messages can be up to {MAX_CHAT_LEN} characters.")
 
-    db = get_db()
-    room_info = parse_and_authorize_room(db, room_key, user_id)
-    msg_id = db.insert_returning_id(
-        "INSERT INTO chat_messages (room_key, sender_id, recipient_id, content) VALUES (?, ?, ?, ?)",
-        (room_key, user_id, room_info["recipient_id"], text),
-    )
-    if room_info["type"] == "dm" and room_info["recipient_id"]:
-        create_notification(db, room_info["recipient_id"], user_id, "dm", None, text[:80])
-    row = db.execute(
-        """
-        SELECT m.id, m.room_key, m.sender_id, m.content, m.created_at,
-               u.user_handle, u.username, u.avatar_url
-        FROM chat_messages m
-        JOIN users u ON m.sender_id = u.id
-        WHERE m.id = ?
-        """,
-        (msg_id,),
-    ).fetchone()
-    db.commit()
-    db.close()
+    with get_db_ctx() as db:
+        room_info = parse_and_authorize_room(db, room_key, user_id)
+        msg_id = db.insert_returning_id(
+            "INSERT INTO chat_messages (room_key, sender_id, recipient_id, content) VALUES (?, ?, ?, ?)",
+            (room_key, user_id, room_info["recipient_id"], text),
+        )
+        if room_info["type"] == "dm" and room_info["recipient_id"]:
+            create_notification(db, room_info["recipient_id"], user_id, "dm", None, text[:80])
+        row = db.execute(
+            """
+            SELECT m.id, m.room_key, m.sender_id, m.content, m.created_at,
+                   u.user_handle, u.username, u.avatar_url
+            FROM chat_messages m
+            JOIN users u ON m.sender_id = u.id
+            WHERE m.id = ?
+            """,
+            (msg_id,),
+        ).fetchone()
+        db.commit()
 
     msg_dict = serialize_row(row)
     payload = {"type": "message", "message": msg_dict}
@@ -1265,20 +1231,17 @@ async def send_chat_message_http(
 
 @app.delete("/api/chat/messages/{msg_id}")
 async def delete_chat_message(msg_id: int, user_id: int = Depends(get_current_user_id)):
-    db = get_db()
-    msg = db.execute(
-        "SELECT id, room_key, sender_id FROM chat_messages WHERE id = ?", (msg_id,)
-    ).fetchone()
-    if not msg:
-        db.close()
-        raise HTTPException(status_code=404, detail="Message not found.")
-    if msg["sender_id"] != user_id:
-        db.close()
-        raise HTTPException(status_code=403, detail="You can only delete your own messages.")
+    with get_db_ctx() as db:
+        msg = db.execute(
+            "SELECT id, room_key, sender_id FROM chat_messages WHERE id = ?", (msg_id,)
+        ).fetchone()
+        if not msg:
+            raise HTTPException(status_code=404, detail="Message not found.")
+        if msg["sender_id"] != user_id:
+            raise HTTPException(status_code=403, detail="You can only delete your own messages.")
 
-    db.execute("DELETE FROM chat_messages WHERE id = ?", (msg_id,))
-    db.commit()
-    db.close()
+        db.execute("DELETE FROM chat_messages WHERE id = ?", (msg_id,))
+        db.commit()
 
     await chat_manager.broadcast(msg["room_key"], {"type": "delete", "id": msg_id})
     return {"status": "deleted"}
@@ -1291,23 +1254,20 @@ async def websocket_chat(websocket: WebSocket, room_key: str):
         await websocket.close(code=1008)
         return
 
-    db = get_db()
-    user = db.execute(
-        "SELECT id, user_handle, username, avatar_url FROM users WHERE id = ?", (user_id,)
-    ).fetchone()
-    if not user:
-        db.close()
-        await websocket.close(code=1008)
-        return
-    try:
-        room_info = parse_and_authorize_room(db, room_key, user_id)
-    except HTTPException:
-        db.close()
-        await websocket.close(code=1008)
-        return
-    db.close()
+    with get_db_ctx() as db:
+        user = db.execute(
+            "SELECT id, user_handle, username, avatar_url FROM users WHERE id = ?", (user_id,)
+        ).fetchone()
+        if not user:
+            await websocket.close(code=1008)
+            return
+        try:
+            room_info = parse_and_authorize_room(db, room_key, user_id)
+        except HTTPException:
+            await websocket.close(code=1008)
+            return
 
-    user_dict = dict(user)
+    user_dict = serialize_row(user)
     await chat_manager.connect(room_key, websocket, user_id, user_dict["user_handle"])
 
     try:
@@ -1334,30 +1294,28 @@ async def websocket_chat(websocket: WebSocket, room_key: str):
                 text = str(data.get("content", "")).strip()
                 if not text or len(text) > MAX_CHAT_LEN:
                     continue
-                db = get_db()
-                # Re-verify block state on every DM send
-                if room_info["type"] == "dm" and is_blocked_between(db, user_id, room_info["recipient_id"]):
-                    db.close()
-                    await websocket.send_json({"type": "error", "detail": "Messaging unavailable."})
-                    continue
-                msg_id = db.insert_returning_id(
-                    "INSERT INTO chat_messages (room_key, sender_id, recipient_id, content) VALUES (?, ?, ?, ?)",
-                    (room_key, user_id, room_info["recipient_id"], text),
-                )
-                if room_info["type"] == "dm" and room_info["recipient_id"]:
-                    create_notification(db, room_info["recipient_id"], user_id, "dm", None, text[:80])
-                row = db.execute(
-                    """
-                    SELECT m.id, m.room_key, m.sender_id, m.content, m.created_at,
-                           u.user_handle, u.username, u.avatar_url
-                    FROM chat_messages m
-                    JOIN users u ON m.sender_id = u.id
-                    WHERE m.id = ?
-                    """,
-                    (msg_id,),
-                ).fetchone()
-                db.commit()
-                db.close()
+                with get_db_ctx() as db:
+                    # Re-verify block state on every DM send
+                    if room_info["type"] == "dm" and is_blocked_between(db, user_id, room_info["recipient_id"]):
+                        await websocket.send_json({"type": "error", "detail": "Messaging unavailable."})
+                        continue
+                    msg_id = db.insert_returning_id(
+                        "INSERT INTO chat_messages (room_key, sender_id, recipient_id, content) VALUES (?, ?, ?, ?)",
+                        (room_key, user_id, room_info["recipient_id"], text),
+                    )
+                    if room_info["type"] == "dm" and room_info["recipient_id"]:
+                        create_notification(db, room_info["recipient_id"], user_id, "dm", None, text[:80])
+                    row = db.execute(
+                        """
+                        SELECT m.id, m.room_key, m.sender_id, m.content, m.created_at,
+                               u.user_handle, u.username, u.avatar_url
+                        FROM chat_messages m
+                        JOIN users u ON m.sender_id = u.id
+                        WHERE m.id = ?
+                        """,
+                        (msg_id,),
+                    ).fetchone()
+                    db.commit()
                 await chat_manager.broadcast(room_key, {"type": "message", "message": serialize_row(row)})
             elif kind == "ping":
                 await websocket.send_json({"type": "pong"})
@@ -1388,73 +1346,64 @@ async def update_profile(
     if len(clean_bio) > MAX_BIO_LEN:
         raise HTTPException(status_code=400, detail=f"Bio must be under {MAX_BIO_LEN} characters.")
 
-    db = get_db()
-    conflict = db.execute(
-        "SELECT id FROM users WHERE user_handle = ? AND id != ?",
-        (clean_handle, user_id),
-    ).fetchone()
-    if conflict:
-        db.close()
-        raise HTTPException(status_code=400, detail="This User ID is already taken.")
+    with get_db_ctx() as db:
+        conflict = db.execute(
+            "SELECT id FROM users WHERE user_handle = ? AND id != ?",
+            (clean_handle, user_id),
+        ).fetchone()
+        if conflict:
+            raise HTTPException(status_code=400, detail="This User ID is already taken.")
 
-    old_user = db.execute("SELECT avatar_url FROM users WHERE id = ?", (user_id,)).fetchone()
-    old_avatar = old_user["avatar_url"] if old_user else ""
+        old_user = db.execute("SELECT avatar_url FROM users WHERE id = ?", (user_id,)).fetchone()
+        old_avatar = old_user["avatar_url"] if old_user else ""
 
-    if avatar and avatar.filename:
-        ext = os.path.splitext(avatar.filename)[1].lower()
-        if ext not in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
-            db.close()
-            raise HTTPException(status_code=400, detail="Only PNG, JPG, WEBP, or GIF images are allowed.")
-        data = await avatar.read(MAX_AVATAR_BYTES + 1)
-        if len(data) > MAX_AVATAR_BYTES:
-            db.close()
-            raise HTTPException(status_code=400, detail="Avatar image must be smaller than 5 MB.")
-        if not is_valid_image_magic(data[:16], ext):
-            db.close()
-            raise HTTPException(status_code=400, detail="Uploaded file does not appear to be a valid image.")
+        if avatar and avatar.filename:
+            ext = os.path.splitext(avatar.filename)[1].lower()
+            if ext not in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+                raise HTTPException(status_code=400, detail="Only PNG, JPG, WEBP, or GIF images are allowed.")
+            data = await avatar.read(MAX_AVATAR_BYTES + 1)
+            if len(data) > MAX_AVATAR_BYTES:
+                raise HTTPException(status_code=400, detail="Avatar image must be smaller than 5 MB.")
+            if not is_valid_image_magic(data[:16], ext):
+                raise HTTPException(status_code=400, detail="Uploaded file does not appear to be a valid image.")
 
-        filename = f"{uuid.uuid4().hex}{ext}"
-        mime_map = {
-            ".png": "image/png",
-            ".jpg": "image/jpeg",
-            ".jpeg": "image/jpeg",
-            ".webp": "image/webp",
-            ".gif": "image/gif",
-        }
-        if IS_VERCEL or os.environ.get("BLOB_READ_WRITE_TOKEN"):
-            try:
+            filename = f"{uuid.uuid4().hex}{ext}"
+            mime_map = {
+                ".png": "image/png",
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".webp": "image/webp",
+                ".gif": "image/gif",
+            }
+            if IS_VERCEL or os.environ.get("BLOB_READ_WRITE_TOKEN"):
                 avatar_url = upload_to_vercel_blob(filename, data, mime_map[ext])
-            except HTTPException:
-                db.close()
-                raise
+            else:
+                os.makedirs(os.path.join("static", "avatars"), exist_ok=True)
+                filepath = os.path.join("static", "avatars", filename)
+                with open(filepath, "wb") as f:
+                    f.write(data)
+                avatar_url = f"/static/avatars/{filename}"
+
+                # Clean up previous local custom avatar file
+                if old_avatar and old_avatar.startswith("/static/avatars/") and not old_avatar.endswith("default.png"):
+                    old_path = os.path.join("static", "avatars", os.path.basename(old_avatar))
+                    if os.path.isfile(old_path):
+                        try:
+                            os.remove(old_path)
+                        except OSError:
+                            pass
+
+            db.execute(
+                "UPDATE users SET username = ?, user_handle = ?, bio = ?, avatar_url = ? WHERE id = ?",
+                (clean_name, clean_handle, clean_bio, avatar_url, user_id),
+            )
         else:
-            os.makedirs(os.path.join("static", "avatars"), exist_ok=True)
-            filepath = os.path.join("static", "avatars", filename)
-            with open(filepath, "wb") as f:
-                f.write(data)
-            avatar_url = f"/static/avatars/{filename}"
+            db.execute(
+                "UPDATE users SET username = ?, user_handle = ?, bio = ? WHERE id = ?",
+                (clean_name, clean_handle, clean_bio, user_id),
+            )
 
-            # Clean up previous local custom avatar file
-            if old_avatar and old_avatar.startswith("/static/avatars/") and not old_avatar.endswith("default.png"):
-                old_path = os.path.join("static", "avatars", os.path.basename(old_avatar))
-                if os.path.isfile(old_path):
-                    try:
-                        os.remove(old_path)
-                    except OSError:
-                        pass
-
-        db.execute(
-            "UPDATE users SET username = ?, user_handle = ?, bio = ?, avatar_url = ? WHERE id = ?",
-            (clean_name, clean_handle, clean_bio, avatar_url, user_id),
-        )
-    else:
-        db.execute(
-            "UPDATE users SET username = ?, user_handle = ?, bio = ? WHERE id = ?",
-            (clean_name, clean_handle, clean_bio, user_id),
-        )
-
-    db.commit()
-    db.close()
+        db.commit()
     return {"status": "updated", "user_handle": clean_handle}
 
 
@@ -1462,10 +1411,9 @@ async def update_profile(
 def update_theme(data: ThemeData, user_id: int = Depends(get_current_user_id)):
     if data.theme not in ("dark", "light"):
         raise HTTPException(status_code=400, detail="Invalid theme selected.")
-    db = get_db()
-    db.execute("UPDATE users SET theme = ? WHERE id = ?", (data.theme, user_id))
-    db.commit()
-    db.close()
+    with get_db_ctx() as db:
+        db.execute("UPDATE users SET theme = ? WHERE id = ?", (data.theme, user_id))
+        db.commit()
     return {"status": "theme_updated", "theme": data.theme}
 
 
@@ -1475,14 +1423,12 @@ def change_password(data: PasswordChangeData, user_id: int = Depends(get_current
         raise HTTPException(status_code=400, detail="New password must be at least 6 characters long.")
     if len(data.new_password) > 128:
         raise HTTPException(status_code=400, detail="New password is too long.")
-    db = get_db()
-    user = db.execute("SELECT password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
-    if not verify_password(data.old_password, user["password_hash"]):
-        db.close()
-        raise HTTPException(status_code=400, detail="Current password is incorrect.")
-    db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(data.new_password), user_id))
-    db.commit()
-    db.close()
+    with get_db_ctx() as db:
+        user = db.execute("SELECT password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
+        if not verify_password(data.old_password, user["password_hash"]):
+            raise HTTPException(status_code=400, detail="Current password is incorrect.")
+        db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (hash_password(data.new_password), user_id))
+        db.commit()
     return {"status": "password_changed"}
 
 
@@ -1490,45 +1436,42 @@ def change_password(data: PasswordChangeData, user_id: int = Depends(get_current
 def toggle_block(target_id: int, user_id: int = Depends(get_current_user_id)):
     if target_id == user_id:
         raise HTTPException(status_code=400, detail="You cannot block yourself.")
-    db = get_db()
-    target = db.execute("SELECT id FROM users WHERE id = ?", (target_id,)).fetchone()
-    if not target:
-        db.close()
-        raise HTTPException(status_code=404, detail="User not found.")
+    with get_db_ctx() as db:
+        target = db.execute("SELECT id FROM users WHERE id = ?", (target_id,)).fetchone()
+        if not target:
+            raise HTTPException(status_code=404, detail="User not found.")
 
-    existing = db.execute(
-        "SELECT 1 FROM blocks WHERE blocker_id = ? AND blocked_id = ?",
-        (user_id, target_id),
-    ).fetchone()
-    if existing:
-        db.execute("DELETE FROM blocks WHERE blocker_id = ? AND blocked_id = ?", (user_id, target_id))
-        blocked = False
-    else:
-        db.execute("INSERT INTO blocks (blocker_id, blocked_id) VALUES (?, ?)", (user_id, target_id))
-        # Remove mutual follows when blocking
-        db.execute(
-            "DELETE FROM follows WHERE (follower_id = ? AND following_id = ?) OR (follower_id = ? AND following_id = ?)",
-            (user_id, target_id, target_id, user_id),
-        )
-        blocked = True
-    db.commit()
-    db.close()
+        existing = db.execute(
+            "SELECT 1 FROM blocks WHERE blocker_id = ? AND blocked_id = ?",
+            (user_id, target_id),
+        ).fetchone()
+        if existing:
+            db.execute("DELETE FROM blocks WHERE blocker_id = ? AND blocked_id = ?", (user_id, target_id))
+            blocked = False
+        else:
+            db.insert_ignore("blocks", ("blocker_id", "blocked_id"), (user_id, target_id))
+            # Remove mutual follows when blocking
+            db.execute(
+                "DELETE FROM follows WHERE (follower_id = ? AND following_id = ?) OR (follower_id = ? AND following_id = ?)",
+                (user_id, target_id, target_id, user_id),
+            )
+            blocked = True
+        db.commit()
     return {"blocked": blocked}
 
 
 @app.get("/api/settings/blocked")
 def get_blocked_list(user_id: int = Depends(get_current_user_id)):
-    db = get_db()
-    rows = db.execute(
-        """
-        SELECT u.id, u.user_handle, u.username, u.avatar_url
-        FROM blocks b
-        JOIN users u ON b.blocked_id = u.id
-        WHERE b.blocker_id = ?
-        """,
-        (user_id,),
-    ).fetchall()
-    db.close()
+    with get_db_ctx() as db:
+        rows = db.execute(
+            """
+            SELECT u.id, u.user_handle, u.username, u.avatar_url
+            FROM blocks b
+            JOIN users u ON b.blocked_id = u.id
+            WHERE b.blocker_id = ?
+            """,
+            (user_id,),
+        ).fetchall()
     return [serialize_row(r) for r in rows]
 
 

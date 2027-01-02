@@ -96,7 +96,7 @@
       document.getElementById("public-rooms-list").innerHTML = data.rooms
         .map(
           (r) => `
-        <button class="room-btn ${activeRoom === r.key ? "active" : ""}" onclick="openRoom('${r.key}')">
+        <button class="room-btn ${activeRoom === r.key ? "active" : ""}" data-room="${escapeHtml(r.key)}" onclick="openRoom(this.dataset.room)">
           <div style="width:32px;height:32px;border-radius:10px;background:var(--sky-soft);color:var(--sky);display:flex;align-items:center;justify-content:center;font-weight:800;flex-shrink:0;">#</div>
           <div class="room-meta">
             <div class="room-name">${escapeHtml(r.name)}</div>
@@ -111,7 +111,7 @@
         ? data.dms
             .map(
               (d) => `
-          <button class="room-btn ${activeRoom === d.room_key ? "active" : ""}" onclick="openRoom('${d.room_key}')">
+          <button class="room-btn ${activeRoom === d.room_key ? "active" : ""}" data-room="${escapeHtml(d.room_key)}" onclick="openRoom(this.dataset.room)">
             <img class="avatar avatar-sm" src="${safeAvatarUrl(d.user.avatar_url)}" alt="@${escapeHtml(d.user.user_handle)}" onerror="this.src='/static/avatars/default.png'" />
             <div class="room-meta">
               <div class="room-name">${escapeHtml(d.user.username || d.user.user_handle)}</div>
@@ -176,7 +176,7 @@
     document.getElementById("active-room-sub").textContent = meta.sub;
 
     document.querySelectorAll(".room-btn").forEach((b) => {
-      b.classList.toggle("active", (b.getAttribute("onclick") || "").includes(`'${roomKey}'`));
+      b.classList.toggle("active", b.dataset.room === roomKey);
     });
 
     const box = document.getElementById("chat-messages");
@@ -240,7 +240,19 @@
 
   async function syncMissedMessages() {
     try {
-      const res = await fetch(`/api/chat/${encodeURIComponent(activeRoom)}/messages?after_id=${lastMsgId}`);
+      const res = await fetch(`/api/chat/${encodeURIComponent(activeRoom)}/messages?after_id=${lastMsgId}`, {
+        credentials: "same-origin",
+      });
+      if (res.status === 401) {
+        stopFallbackPolling();
+        stopReconnectTimer();
+        window.location.href = "/auth";
+        return;
+      }
+      if (res.status === 403 || res.status === 404) {
+        stopFallbackPolling();
+        return;
+      }
       if (!res.ok) return;
       const data = await res.json();
       (data.messages || []).forEach(appendMessage);
@@ -292,7 +304,6 @@
         // Keep lightweight sync for multi-instance Vercel Fluid Compute deployments
         stopFallbackPolling();
         pollTimer = setInterval(syncMissedMessages, 4500);
-        syncMissedMessages();
       };
 
       socket.onmessage = (evt) => {
