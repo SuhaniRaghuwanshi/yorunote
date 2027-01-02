@@ -102,12 +102,14 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
         });
-        const data = await res.json();
+        const rawText = await res.text();
+        let data = {};
+        try { data = rawText ? JSON.parse(rawText) : {}; } catch (_) {}
         if (res.ok) {
           if (data.theme) syncThemeMeta(data.theme);
           window.location.href = "/feed";
         } else {
-          errBox.textContent = data.detail || "Something went wrong. Please try again.";
+          errBox.textContent = data.detail || `Server error (HTTP ${res.status}). Check /health for details.`;
           errBox.style.display = "block";
         }
       } catch (_) {

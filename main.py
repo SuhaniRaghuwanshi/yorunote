@@ -34,7 +34,7 @@ from auth import (
     hash_password,
     verify_password,
 )
-from database import IS_VERCEL, ensure_initialized, get_db, init_db, is_initialized, using_postgres
+from database import IS_VERCEL, ensure_initialized, get_db, init_db, is_initialized, ping_db, using_postgres
 
 # Validation constants
 HANDLE_PATTERN = re.compile(r"^[a-z0-9_.]{3,24}$")
@@ -1534,12 +1534,13 @@ def get_blocked_list(user_id: int = Depends(get_current_user_id)):
 
 @app.get("/health")
 def health_check():
+    db_info = ping_db()
     return {
-        "status": "ok",
+        "status": "ok" if db_info["db_ok"] else "degraded",
         "platform": "vercel" if IS_VERCEL else "local",
-        "database": "postgres" if using_postgres() else "sqlite",
         "db_initialized": is_initialized(),
         "has_secret_key_env": bool(os.environ.get("SECRET_KEY")),
         "has_blob_token": bool(os.environ.get("BLOB_READ_WRITE_TOKEN")),
         "online_chat_users": chat_manager.total_online_count(),
+        **db_info,
     }

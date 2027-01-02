@@ -116,6 +116,12 @@ def get_db() -> _CompatDB:
 
 
 def _init_postgres(db: _CompatDB):
+    # Prevent concurrent serverless cold starts from colliding on CREATE TABLE IF NOT EXISTS
+    try:
+        db.execute("SELECT pg_advisory_xact_lock(72819403)")
+    except Exception:
+        pass
+
     db.execute("""
     CREATE TABLE IF NOT EXISTS app_config (
         key TEXT PRIMARY KEY,
@@ -409,6 +415,28 @@ def ensure_initialized():
 
 def is_initialized() -> bool:
     return _initialized_target == _current_target_key()
+
+
+def ping_db() -> dict:
+    info = {
+        "database": "postgres" if using_postgres() else "sqlite",
+        "db_ok": False,
+        "db_error_type": None,
+        "db_error": None,
+    }
+    try:
+        ensure_initialized()
+        db = get_db()
+        try:
+            row = db.execute("SELECT COUNT(*) FROM users").fetchone()
+            info["db_ok"] = True
+            info["users_count"] = int(row[0]) if row is not None else 0
+        finally:
+            db.close()
+    except Exception as exc:
+        info["db_error_type"] = type(exc).__name__
+        info["db_error"] = str(exc)[:180]
+    return info
 
 
 def get_or_create_jwt_secret() -> str:
