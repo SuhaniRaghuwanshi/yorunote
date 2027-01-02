@@ -1,8 +1,14 @@
 import os
+import secrets
 import sqlite3
+import threading
 import warnings
 
 IS_VERCEL = bool(os.environ.get("VERCEL"))
+
+_init_lock = threading.Lock()
+_initialized_target = None
+_cached_jwt_secret = None
 
 
 def _get_postgres_url():
@@ -16,6 +22,14 @@ def _get_postgres_url():
 
 def using_postgres() -> bool:
     return bool(_get_postgres_url())
+
+
+def _current_target_key() -> str:
+    pg_url = _get_postgres_url()
+    if pg_url:
+        return f"pg:{pg_url}"
+    default_path = "/tmp/feelings.db" if IS_VERCEL else "feelings.db"
+    return f"sqlite:{os.environ.get('DATABASE_PATH', default_path)}"
 
 
 class _DualRow(dict):
@@ -78,14 +92,12 @@ def get_db() -> _CompatDB:
     if pg_url:
         import psycopg
 
-        # Ensure SSL mode for Neon / hosted Postgres when not specified
         if "sslmode=" not in pg_url and "localhost" not in pg_url and "127.0.0.1" not in pg_url:
             sep = "&" if "?" in pg_url else "?"
             pg_url = f"{pg_url}{sep}sslmode=require"
         conn = psycopg.connect(pg_url, row_factory=_dual_row_factory, autocommit=False)
         return _CompatDB(conn, is_pg=True)
 
-    # Local SQLite fallback (uses /tmp on Vercel so read-only FS won't crash before Postgres is connected)
     if IS_VERCEL:
         warnings.warn(
             "DATABASE_URL is not set on Vercel. Using ephemeral /tmp/feelings.db — connect Neon Postgres for persistent storage.",
@@ -104,6 +116,13 @@ def get_db() -> _CompatDB:
 
 
 def _init_postgres(db: _CompatDB):
+    db.execute("""
+    CREATE TABLE IF NOT EXISTS app_config (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    )
+    """)
+
     db.execute("""
     CREATE TABLE IF NOT EXISTS users (
         id SERIAL PRIMARY KEY,
@@ -218,6 +237,13 @@ def _init_sqlite(db: _CompatDB):
         db.execute("PRAGMA journal_mode = WAL")
     except sqlite3.OperationalError:
         pass
+
+    db.execute("""
+    CREATE TABLE IF NOT EXISTS app_config (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    )
+    """)
 
     db.execute("""
     CREATE TABLE IF NOT EXISTS users (
@@ -349,13 +375,14 @@ def _init_sqlite(db: _CompatDB):
     db.execute("CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, is_read, created_at DESC)")
     db.execute("CREATE INDEX IF NOT EXISTS idx_chat_room ON chat_messages(room_key, id DESC)")
 
-    # Clean up legacy orphan rows left from before foreign keys were enabled
     db.execute("DELETE FROM likes WHERE post_id NOT IN (SELECT id FROM posts) OR user_id NOT IN (SELECT id FROM users)")
     db.execute("DELETE FROM comments WHERE post_id NOT IN (SELECT id FROM posts) OR user_id NOT IN (SELECT id FROM users)")
     db.execute("DELETE FROM blocks WHERE blocker_id NOT IN (SELECT id FROM users) OR blocked_id NOT IN (SELECT id FROM users)")
 
 
 def init_db():
+    global _initialized_target
+    target = _current_target_key()
     db = get_db()
     try:
         if db.is_pg:
@@ -363,5 +390,58 @@ def init_db():
         else:
             _init_sqlite(db)
         db.commit()
+        _initialized_target = target
+    finally:
+        db.close()
+
+
+def ensure_initialized():
+    """Guarantees schema exists even when serverless lifespan hooks are skipped."""
+    global _initialized_target
+    target = _current_target_key()
+    if _initialized_target == target:
+        return
+    with _init_lock:
+        if _initialized_target == target:
+            return
+        init_db()
+
+
+def is_initialized() -> bool:
+    return _initialized_target == _current_target_key()
+
+
+def get_or_create_jwt_secret() -> str:
+    """Returns a stable JWT signing key shared across all server instances."""
+    global _cached_jwt_secret
+    env_secret = (os.environ.get("SECRET_KEY") or "").strip()
+    if env_secret:
+        return env_secret
+    if _cached_jwt_secret:
+        return _cached_jwt_secret
+
+    ensure_initialized()
+    db = get_db()
+    try:
+        row = db.execute("SELECT value FROM app_config WHERE key = ?", ("jwt_secret",)).fetchone()
+        if row and row["value"]:
+            _cached_jwt_secret = row["value"]
+            return _cached_jwt_secret
+
+        generated = secrets.token_hex(32)
+        if db.is_pg:
+            db.execute(
+                "INSERT INTO app_config (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING",
+                ("jwt_secret", generated),
+            )
+        else:
+            db.execute(
+                "INSERT OR IGNORE INTO app_config (key, value) VALUES (?, ?)",
+                ("jwt_secret", generated),
+            )
+        db.commit()
+        row = db.execute("SELECT value FROM app_config WHERE key = ?", ("jwt_secret",)).fetchone()
+        _cached_jwt_secret = row["value"] if row else generated
+        return _cached_jwt_secret
     finally:
         db.close()

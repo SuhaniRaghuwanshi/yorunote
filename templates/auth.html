@@ -58,6 +58,9 @@
             <input type="password" id="password" placeholder="Minimum 6 characters" autocomplete="current-password" required />
           </div>
 
+          {% if db_warning %}
+          <div style="padding:10px 12px; border-radius:12px; background:var(--sky-soft); color:var(--sky); font-size:0.82rem; font-weight:600;">{{ db_warning }}</div>
+          {% endif %}
           <div id="auth-error" style="display:none; padding:10px 12px; border-radius:12px; background:var(--danger-soft); color:var(--danger); font-size:0.84rem; font-weight:600;"></div>
 
           <button type="submit" id="auth-submit" class="btn" style="margin-top:4px; padding:13px;">Enter YoruNote</button>
@@ -95,6 +98,7 @@
         const body = mode === "login" ? { user_handle, password } : { user_handle, username, password };
         const res = await fetch(endpoint, {
           method: "POST",
+          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
         });

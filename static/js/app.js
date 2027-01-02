@@ -113,7 +113,8 @@ function askConfirm(title, bodyText, okLabel = "Confirm") {
 // SAFE FETCH WRAPPER (handles 401 cleanly)
 // ==========================================
 async function apiFetch(url, options = {}) {
-  const res = await fetch(url, options);
+  const opts = { credentials: "same-origin", ...options };
+  const res = await fetch(url, opts);
   if (res.status === 401 && !url.startsWith("/api/login")) {
     window.location.href = "/auth";
     throw new Error("Session expired");

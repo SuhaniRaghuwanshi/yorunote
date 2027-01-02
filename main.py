@@ -34,7 +34,7 @@ from auth import (
     hash_password,
     verify_password,
 )
-from database import IS_VERCEL, get_db, init_db, using_postgres
+from database import IS_VERCEL, ensure_initialized, get_db, init_db, is_initialized, using_postgres
 
 # Validation constants
 HANDLE_PATTERN = re.compile(r"^[a-z0-9_.]{3,24}$")
@@ -234,14 +234,27 @@ def validate_handle(raw: str) -> str:
     return clean
 
 
-def set_auth_cookie(response: Response, user_id: int):
+@app.middleware("http")
+async def ensure_schema_middleware(request: Request, call_next):
+    path = request.url.path
+    if not path.startswith("/static/") and path != "/health":
+        ensure_initialized()
+    return await call_next(request)
+
+
+def set_auth_cookie(response: Response, user_id: int, request: Request = None):
     token = create_access_token(user_id)
+    is_https = COOKIE_SECURE
+    if request is not None:
+        forwarded_proto = request.headers.get("x-forwarded-proto", "").lower()
+        if forwarded_proto == "https" or request.url.scheme == "https":
+            is_https = True
     response.set_cookie(
         key="access_token",
         value=token,
         httponly=True,
         samesite="lax",
-        secure=COOKIE_SECURE,
+        secure=is_https,
         max_age=7 * 24 * 3600,
         path="/",
     )
@@ -417,7 +430,14 @@ def auth_page(request: Request):
     user = get_optional_user(request)
     if user:
         return RedirectResponse(url="/feed", status_code=302)
-    return templates.TemplateResponse(request=request, name="auth.html")
+    db_warning = ""
+    if IS_VERCEL and not using_postgres():
+        db_warning = "Connect Neon Postgres in Vercel Storage so accounts and sessions stay saved across requests."
+    return templates.TemplateResponse(
+        request=request,
+        name="auth.html",
+        context={"db_warning": db_warning},
+    )
 
 
 @app.get("/feed", response_class=HTMLResponse)
@@ -584,7 +604,7 @@ def profile_page(request: Request, handle: str = None):
 # 2. AUTHENTICATION APIs
 # ==========================================
 @app.post("/api/signup")
-def signup(data: SignupData, response: Response):
+def signup(data: SignupData, request: Request, response: Response):
     clean_handle = validate_handle(data.user_handle)
     clean_name = (data.username or "").strip() or clean_handle
     if len(clean_name) > MAX_NAME_LEN:
@@ -608,12 +628,12 @@ def signup(data: SignupData, response: Response):
     db.commit()
     db.close()
 
-    set_auth_cookie(response, user_id)
+    set_auth_cookie(response, user_id, request)
     return {"status": "success", "user_handle": clean_handle}
 
 
 @app.post("/api/login")
-def login(data: LoginData, response: Response):
+def login(data: LoginData, request: Request, response: Response):
     clean_handle = (data.user_handle or "").strip().lower().lstrip("@")
     if not clean_handle or not data.password:
         raise HTTPException(status_code=400, detail="Please enter both your User ID and password.")
@@ -628,7 +648,7 @@ def login(data: LoginData, response: Response):
     if not user or not verify_password(data.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Invalid User ID or password.")
 
-    set_auth_cookie(response, user["id"])
+    set_auth_cookie(response, user["id"], request)
     return {"status": "success", "theme": user["theme"]}
 
 
@@ -1518,5 +1538,8 @@ def health_check():
         "status": "ok",
         "platform": "vercel" if IS_VERCEL else "local",
         "database": "postgres" if using_postgres() else "sqlite",
+        "db_initialized": is_initialized(),
+        "has_secret_key_env": bool(os.environ.get("SECRET_KEY")),
+        "has_blob_token": bool(os.environ.get("BLOB_READ_WRITE_TOKEN")),
         "online_chat_users": chat_manager.total_online_count(),
     }
